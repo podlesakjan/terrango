@@ -5,8 +5,6 @@ export const LOCATION_TTL_MS = 5 * 60_000;
 export const MAX_SPEED_KMH = 300;
 
 export type SoldierType = 'WARRIOR' | 'SUPPORT';
-export type SoldierRarity = 'STANDARD' | 'ADVANCED' | 'PROTOTYPE';
-export type SoldierSkill = 'SCOUT' | 'JAMMER' | 'DECOY' | null;
 export type TerritoryType = 'HOME' | 'OUTPOST';
 export type GarrisonAction = 'DEPLOY' | 'WITHDRAW';
 export type RecruitStatus = 'SUCCESS' | 'SKIPPED';
@@ -27,7 +25,7 @@ export interface PlayerLocation {
 }
 
 export interface PlayerStats {
-  biggestBattleBs: number;
+  biggestBattleSize: number;
   hexesClaimed: number;
   scannedDevices: number;
 }
@@ -45,10 +43,7 @@ export interface UserState extends AuthenticatedPlayer {
 // Aggregated bucket representing counts of identical soldiers
 export interface SoldierBucket {
   type: SoldierType;
-  rarity: SoldierRarity;
-  skill: SoldierSkill;
   count: number;
-  totalBs: number; // sum of BS values for all soldiers in this bucket
 }
 
 export interface HexRecord {
@@ -85,7 +80,7 @@ export interface ScoutLogEntry {
   h3Index: string;
   id: string;
   result: ScoutStatus;
-  revealedBs: number;
+  revealedCount: number;
   timestamp: string;
   type: 'SCOUT';
 }
@@ -111,7 +106,6 @@ export interface MapHexagonView {
 
 export interface ArmyUpdatePayload {
   patrolCount: number;
-  reserveBs: number;
   reserveCount: number;
 }
 
@@ -135,7 +129,7 @@ export interface RecruitResultPayload {
 }
 
 export interface ScoutResultPayload {
-  revealedBs: number;
+  revealedCount: number;
   status: ScoutStatus;
   targetH3Index: string;
 }
@@ -151,7 +145,6 @@ export interface BattleResultPayload {
 export interface HexGarrisonPayload {
   soldierCount: number;
   composition: SoldierBucket[];
-  totalBs: number;
 }
 
 export interface HexDetailFreePayload {
@@ -177,7 +170,7 @@ export interface HexDetailOwnedPayload {
 export interface HexDetailEnemyPayload {
   canAttack: boolean;
   canScout: boolean;
-  fogOfWar: '??? BS';
+  fogOfWar: '??? soldiers';
   h3Index: string;
   ownerName: string;
   state: 'ENEMY';

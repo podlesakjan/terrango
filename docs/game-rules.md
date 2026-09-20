@@ -18,15 +18,15 @@
 
 ### 4. Espionage and Fog of War
 *   Enemy hexagons are shrouded. You can see they are occupied, but you do not know the number of soldiers guarding them.
-*   **Scouting:** Before you attack, you can deploy a Support unit (Scout) on-site to discover the number of defenders.
-*   **Countermeasures:** The defender may have a unit with the Jammer skill in the garrison (blocks your scouting) or a Decoy skill (the scout falsely reports a massive army). Then you must risk a blind attack.
+*   **Scouting:** Before you attack, you can deploy a Support unit on-site to discover the number of defenders. The cost is 1 Support unit.
+*   **Countermeasures:** The defender may have a Support unit in the garrison (blocks your scouting - cost 5 Support units). Then you must risk a blind attack.
 
 ### 5. Logistics and Remote Defense (Without Physical Presence)
 When an enemy attacks your territory, you can respond remotely from your reserve:
 *   **To Home Territory:** You transfer reinforcements from your home reserve to the garrison of any own sector instantly and for free.
 *   **To Outpost Territory (Transmission Toll):** You can also send reinforcements instantly, but it costs a sacrifice because data is transmitted through foreign territory:
     *   **Support Sacrifice:** You must permanently destroy (burn) one Support unit from your reserve as fuel to send the selected Warriors in full numbers.
-    *   **Percentage Losses:** If you do not sacrifice a Support unit, the system takes a transmission tax (e.g., 40% of the sent soldiers randomly perish during transit).
+    *   **Percentage Losses:** If you do not sacrifice a Support unit, the system takes a transmission tax (20% of the sent soldiers perish during transit).
 
 ### 6. Combat Evaluation and Massive Background Bonus
 *   **Clash:** The attacker's army size is compared with the garrison size on-site. The battle is evaluated instantly in the background.
