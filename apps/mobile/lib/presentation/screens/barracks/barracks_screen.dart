@@ -81,10 +81,10 @@ class _SummaryCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Reserve combat strength', style: Theme.of(context).textTheme.titleMedium),
+            Text('Reserve army', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 6),
             Text(
-              '${army.reserveBs} BS',
+              '${army.reserveCount} Soldiers',
               style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                 fontWeight: FontWeight.w700,
               ),
@@ -145,10 +145,10 @@ class _ReserveBucketCard extends StatelessWidget {
     return Card(
       child: ListTile(
         leading: Icon(_iconForBucket(bucket)),
-        title: Text('${_rarityLabel(bucket.rarity)} ${_typeLabel(bucket)}'),
-        subtitle: Text('Count ${bucket.count} • Avg ${bucket.averageBs} BS'),
+        title: Text(_typeLabel(bucket)),
+        subtitle: Text(bucket.type == 'SUPPORT' ? 'Support unit (Scouting & Defense)' : 'Combat unit (Attack & Garrison)'),
         trailing: Text(
-          '${bucket.totalBs} BS',
+          '${bucket.count} units',
           style: Theme.of(context).textTheme.titleMedium,
         ),
       ),
@@ -159,28 +159,11 @@ class _ReserveBucketCard extends StatelessWidget {
     if (bucket.type == 'WARRIOR') {
       return Icons.military_tech_outlined;
     }
-    return switch (bucket.skill) {
-      'SCOUT' => Icons.remove_red_eye_outlined,
-      'JAMMER' => Icons.flash_on_outlined,
-      'DECOY' => Icons.track_changes,
-      _ => Icons.settings_input_antenna,
-    };
+    return Icons.settings_input_antenna;
   }
 
   String _typeLabel(SoldierBucketSummary bucket) {
-    if (bucket.type == 'SUPPORT' && bucket.skill != null) {
-      return 'Support • ${_capitalized(bucket.skill!)}';
-    }
     return bucket.type == 'WARRIOR' ? 'Warrior' : 'Support';
-  }
-
-  String _rarityLabel(String rarity) => _capitalized(rarity);
-
-  String _capitalized(String value) {
-    final normalized = value.toLowerCase();
-    return normalized.isEmpty
-        ? value
-        : '${normalized[0].toUpperCase()}${normalized.substring(1)}';
   }
 }
 
@@ -204,7 +187,6 @@ class _PatrolCard extends StatelessWidget {
             Row(
               children: [
                 Expanded(child: Text('${patrol.soldierCount} soldiers')),
-                Text('${patrol.totalBs} BS'),
               ],
             ),
           ],
@@ -213,4 +195,3 @@ class _PatrolCard extends StatelessWidget {
     );
   }
 }
-

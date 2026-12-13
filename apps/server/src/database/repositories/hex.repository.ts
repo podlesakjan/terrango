@@ -63,35 +63,37 @@ export class HexRepository {
     });
   }
 
-  // New API for aggregated composition buckets
-  async addGarrisonComposition(h3Index: string, bucket: { type: string; rarity: string; skill: string | null; count: number; totalBs: number; }): Promise<void> {
+  // API for aggregated composition buckets
+  async addGarrisonComposition(h3Index: string, bucket: { type: string; count: number; totalBs?: number; rarity?: string; skill?: string | null }): Promise<void> {
     const hex = await this.getOrCreate(h3Index);
     const list: any[] = Array.isArray(hex.garrisonComposition) ? hex.garrisonComposition : [];
 
-    const idx = list.findIndex(
-      (b) => b.type === bucket.type && b.rarity === bucket.rarity && b.skill === bucket.skill,
-    );
+    const idx = list.findIndex((b) => b.type === bucket.type);
 
     if (idx === -1) {
       list.push({ ...bucket });
     } else {
       list[idx].count = (list[idx].count || 0) + bucket.count;
-      list[idx].totalBs = (list[idx].totalBs || 0) + bucket.totalBs;
+      if (bucket.totalBs) {
+        list[idx].totalBs = (list[idx].totalBs || 0) + bucket.totalBs;
+      }
     }
 
     await this.update(h3Index, { garrisonComposition: list });
   }
 
-  async removeGarrisonComposition(h3Index: string, bucketKey: { type: string; rarity: string; skill: string | null; }, removeCount: number, removeTotalBs?: number): Promise<void> {
+  async removeGarrisonComposition(h3Index: string, bucketKey: { type: string }, removeCount: number, removeTotalBs?: number): Promise<void> {
     const hex = await this.findByH3Index(h3Index);
     if (!hex) return;
 
     const list: any[] = Array.isArray(hex.garrisonComposition) ? hex.garrisonComposition : [];
-    const idx = list.findIndex((b) => b.type === bucketKey.type && b.rarity === bucketKey.rarity && b.skill === bucketKey.skill);
+    const idx = list.findIndex((b) => b.type === bucketKey.type);
     if (idx === -1) return;
 
     list[idx].count = (list[idx].count || 0) - removeCount;
-    if (removeTotalBs) list[idx].totalBs = (list[idx].totalBs || 0) - removeTotalBs;
+    if (removeTotalBs && list[idx].totalBs) {
+      list[idx].totalBs = Math.max(0, (list[idx].totalBs || 0) - removeTotalBs);
+    }
 
     if (list[idx].count <= 0) {
       list.splice(idx, 1);

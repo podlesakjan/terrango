@@ -18,8 +18,7 @@ class _RecruitmentScreenState extends ConsumerState<RecruitmentScreen>
     with SingleTickerProviderStateMixin {
   final List<_RecruitFeedEntry> _feed = <_RecruitFeedEntry>[];
   final Set<String> _seenBluetoothIds = <String>{};
-  final Map<String, Map<String, dynamic>> _pendingRecruitments =
-      <String, Map<String, dynamic>>{};
+  final Map<String, String> _pendingRecruitments = <String, String>{};
 
   StreamSubscription<List<ScanResult>>? _scanResultsSub;
   StreamSubscription<BluetoothAdapterState>? _adapterStateSub;
@@ -28,7 +27,8 @@ class _RecruitmentScreenState extends ConsumerState<RecruitmentScreen>
 
   bool _isScanning = false;
   int _sessionRecruitedCount = 0;
-  int _sessionRecruitedBs = 0;
+  int _sessionRecruitedWarriors = 0;
+  int _sessionRecruitedSupports = 0;
 
   @override
   void initState() {
@@ -62,13 +62,18 @@ class _RecruitmentScreenState extends ConsumerState<RecruitmentScreen>
         final message = (payload['message'] as String?)?.trim();
         final status = (payload['status'] as String?)?.toUpperCase();
         final bluetoothId = (payload['bluetoothId'] as String?)?.trim() ?? 'UNKNOWN';
-        final recruitedSoldier = _pendingRecruitments.remove(bluetoothId);
+        final recruitedType = (payload['soldierType'] as String?)?.toUpperCase() ??
+            _pendingRecruitments.remove(bluetoothId);
 
         if (mounted) {
           setState(() {
-            if (status == 'SUCCESS' && recruitedSoldier != null) {
+            if (status == 'SUCCESS') {
               _sessionRecruitedCount += 1;
-              _sessionRecruitedBs += (recruitedSoldier['bs'] as num?)?.toInt() ?? 0;
+              if (recruitedType == 'WARRIOR') {
+                _sessionRecruitedWarriors += 1;
+              } else if (recruitedType == 'SUPPORT') {
+                _sessionRecruitedSupports += 1;
+              }
             }
             _addFeedEntryWithoutSetState(
               message: message?.isNotEmpty == true
@@ -76,7 +81,7 @@ class _RecruitmentScreenState extends ConsumerState<RecruitmentScreen>
                   : _fallbackRecruitMessage(
                       status: status,
                       bluetoothId: bluetoothId,
-                      recruitedSoldier: recruitedSoldier,
+                      recruitedType: recruitedType,
                     ),
               isError: status == 'SKIPPED',
             );
@@ -116,11 +121,8 @@ class _RecruitmentScreenState extends ConsumerState<RecruitmentScreen>
       }
     });
 
-    // This will request the user to turn on bluetooth if it's off
     await FlutterBluePlus.turnOn();
   }
-
-
 
   Future<void> _startScan() async {
     if (_isScanning) {
@@ -181,23 +183,16 @@ class _RecruitmentScreenState extends ConsumerState<RecruitmentScreen>
       changed = true;
 
       _seenBluetoothIds.add(bluetoothId);
-      final calculatedSoldier = _calculateSoldier(
-        bluetoothId: bluetoothId,
-        rssi: result.rssi,
-      );
-      _pendingRecruitments[bluetoothId] = calculatedSoldier;
+      final unitType = _determineUnitType(bluetoothId);
+      _pendingRecruitments[bluetoothId] = unitType;
 
       controller.sendRecruitDevice(
         bluetoothId: bluetoothId,
-        calculatedSoldier: calculatedSoldier,
       );
 
       newEntries.add(_RecruitFeedEntry(
         createdAt: DateTime.now().toUtc(),
-        message: _detectedRecruitMessage(
-          bluetoothId: bluetoothId,
-          calculatedSoldier: calculatedSoldier,
-        ),
+        message: 'Signal detected ($bluetoothId) -> Potential recruit: $unitType.',
         isError: false,
       ));
     }
@@ -212,100 +207,27 @@ class _RecruitmentScreenState extends ConsumerState<RecruitmentScreen>
     }
   }
 
-  Map<String, dynamic> _calculateSoldier({
-    required String bluetoothId,
-    required int rssi,
-  }) {
-    final hash = bluetoothId.codeUnits.fold<int>(0, (a, b) => ((a * 31) + b) & 0x7fffffff);
-    final type = hash.isEven ? 'WARRIOR' : 'SUPPORT';
-
-    final absRssi = rssi.abs();
-    final rarity = switch (absRssi) {
-      <= 55 => 'PROTOTYPE',
-      <= 75 => 'ADVANCED',
-      _ => 'STANDARD',
-    };
-
-    final baseBs = switch (rarity) {
-      'PROTOTYPE' => 220,
-      'ADVANCED' => 140,
-      _ => 60,
-    };
-
-    final signalBoost = math.max(0, 100 - absRssi);
-    final bs = baseBs + signalBoost;
-    final signal = switch (absRssi) {
-      <= 55 => 'Strong signal',
-      <= 75 => 'Medium signal',
-      _ => 'Weak signal',
-    };
-
-    final skill = type == 'SUPPORT'
-        ? switch (hash % 3) {
-            0 => 'SCOUT',
-            1 => 'JAMMER',
-            _ => 'DECOY',
-          }
-        : null;
-
-    return {
-      'type': type,
-      'rarity': rarity,
-      'bs': bs,
-      'skill': skill,
-      'signal': signal,
-    };
+  String _determineUnitType(String bluetoothId) {
+    var hash = 0;
+    for (var i = 0; i < bluetoothId.length; i++) {
+      hash = ((hash << 5) - hash + bluetoothId.codeUnitAt(i)) & 0x7fffffff;
+    }
+    return hash.isEven ? 'Warrior' : 'Support';
   }
 
   String _fallbackRecruitMessage({
     required String? status,
     required String bluetoothId,
-    required Map<String, dynamic>? recruitedSoldier,
+    required String? recruitedType,
   }) {
     if (status == 'SUCCESS') {
-      return _successRecruitMessage(recruitedSoldier);
+      final label = recruitedType ?? 'Soldier';
+      return 'Recruited 1 $label from signal $bluetoothId.';
     }
     if (status == 'SKIPPED') {
       return 'Signal already processed. Skipping analysis. 🚫';
     }
     return 'Recruitment signal processed.';
-  }
-
-  String _detectedRecruitMessage({
-    required String bluetoothId,
-    required Map<String, dynamic> calculatedSoldier,
-  }) {
-    final bs = (calculatedSoldier['bs'] as num?)?.toInt() ?? 0;
-    final signal = (calculatedSoldier['signal'] as String?) ?? 'Signal';
-    final unitLabel = _unitLabel(calculatedSoldier);
-    return '$signal detected -> New potential recruit found: $unitLabel ($bs BS).';
-  }
-
-  String _successRecruitMessage(
-    Map<String, dynamic>? recruitedSoldier,
-  ) {
-    if (recruitedSoldier == null) {
-      return 'Recruitment completed.';
-    }
-
-    final bs = (recruitedSoldier['bs'] as num?)?.toInt() ?? 0;
-    return '${(recruitedSoldier['signal'] as String?) ?? 'Signal'} detected -> Recruited ${_unitLabel(recruitedSoldier)} ($bs BS).';
-  }
-
-  String _unitLabel(Map<String, dynamic> soldier) {
-    final type = (soldier['type'] as String? ?? 'UNIT').toUpperCase();
-    final rarity = (soldier['rarity'] as String? ?? 'STANDARD').toLowerCase();
-    final rarityLabel = rarity.isEmpty
-        ? 'Standard'
-        : '${rarity[0].toUpperCase()}${rarity.substring(1)}';
-    if (type == 'SUPPORT') {
-      final skill = (soldier['skill'] as String? ?? 'Support').toLowerCase();
-      final skillLabel = skill.isEmpty
-          ? 'Support'
-          : '${skill[0].toUpperCase()}${skill.substring(1)}';
-      return '$skillLabel Support, $rarityLabel';
-    }
-    return 'Warrior, $rarityLabel';
   }
 
   void _addFeedEntryWithoutSetState({required String message, required bool isError}) {
@@ -342,7 +264,8 @@ class _RecruitmentScreenState extends ConsumerState<RecruitmentScreen>
   Widget build(BuildContext context) {
     final armyOverview = ref.watch(armyOverviewProvider).valueOrNull;
     final reserveCount = armyOverview?.reserveCount ?? 0;
-    final reserveBs = armyOverview?.reserveBs ?? 0;
+    final warriorCount = armyOverview?.warriorCount ?? 0;
+    final supportCount = armyOverview?.supportCount ?? 0;
     final radarSize = MediaQuery.of(context).size.width / 3;
 
     return Scaffold(
@@ -383,13 +306,12 @@ class _RecruitmentScreenState extends ConsumerState<RecruitmentScreen>
                       Text(_isScanning ? 'Automatic recruitment is active' : 'Automatic recruitment is paused'),
                       const SizedBox(height: 6),
                       Text('Scanned devices this session: ${_seenBluetoothIds.length}'),
-                      Text('Recruited this session: $_sessionRecruitedCount units / $_sessionRecruitedBs BS'),
-                      Text('Reserve overview: $reserveCount units / $reserveBs BS'),
+                      Text('Recruited this session: $_sessionRecruitedCount ($_sessionRecruitedWarriors Warriors, $_sessionRecruitedSupports Support)'),
+                      Text('Reserve overview: $reserveCount soldiers ($warriorCount Warriors, $supportCount Support)'),
                     ],
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
               const SizedBox(height: 12),
               Text(
                 'Recruitment feed',
@@ -448,51 +370,43 @@ class _RadarPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
-    final radius = size.shortestSide / 2;
+    final radius = size.width / 2;
 
     final backgroundPaint = Paint()
-      ..shader = const RadialGradient(
-        colors: [Color(0xFF071018), Color(0xFF0B0F16)],
-      ).createShader(Rect.fromCircle(center: center, radius: radius));
+      ..color = const Color(0x332196F3)
+      ..style = PaintingStyle.fill;
     canvas.drawCircle(center, radius, backgroundPaint);
 
-    final gridPaint = Paint()
-      ..color = const Color(0x5500BFA5)
+    final circlePaint = Paint()
+      ..color = const Color(0x662196F3)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2;
-    for (var i = 1; i <= 4; i++) {
-      canvas.drawCircle(center, radius * i / 4, gridPaint);
-    }
-    canvas.drawLine(
-      Offset(center.dx - radius, center.dy),
-      Offset(center.dx + radius, center.dy),
-      gridPaint,
-    );
-    canvas.drawLine(
-      Offset(center.dx, center.dy - radius),
-      Offset(center.dx, center.dy + radius),
-      gridPaint,
-    );
+      ..strokeWidth = 1.5;
 
-    final sweepRect = Rect.fromCircle(center: center, radius: radius);
+    canvas.drawCircle(center, radius * 0.33, circlePaint);
+    canvas.drawCircle(center, radius * 0.66, circlePaint);
+    canvas.drawCircle(center, radius, circlePaint);
+
+    final linePaint = Paint()
+      ..color = const Color(0x442196F3)
+      ..strokeWidth = 1;
+    canvas.drawLine(Offset(center.dx, 0), Offset(center.dx, size.height), linePaint);
+    canvas.drawLine(Offset(0, center.dy), Offset(size.width, center.dy), linePaint);
+
     final sweepPaint = Paint()
       ..shader = SweepGradient(
-        startAngle: sweepAngle - 0.35,
-        endAngle: sweepAngle,
-        colors: const [Color(0x0000BFA5), Color(0x9900E5C1)],
-      ).createShader(sweepRect);
-    canvas.drawCircle(center, radius, sweepPaint);
+        startAngle: 0,
+        endAngle: math.pi * 2,
+        colors: const [
+          Color(0x002196F3),
+          Color(0x222196F3),
+          Color(0xAA2196F3),
+        ],
+        stops: const [0.0, 0.75, 1.0],
+        transform: GradientRotation(sweepAngle),
+      ).createShader(Rect.fromCircle(center: center, radius: radius))
+      ..style = PaintingStyle.fill;
 
-    final beamPaint = Paint()
-      ..color = const Color(0xFF49F5D0)
-      ..strokeWidth = 2.2
-      ..strokeCap = StrokeCap.round;
-    final beamEnd = Offset(
-      center.dx + math.cos(sweepAngle) * radius,
-      center.dy + math.sin(sweepAngle) * radius,
-    );
-    canvas.drawLine(center, beamEnd, beamPaint);
-    canvas.drawCircle(center, 4, Paint()..color = const Color(0xFF49F5D0));
+    canvas.drawCircle(center, radius, sweepPaint);
   }
 
   @override

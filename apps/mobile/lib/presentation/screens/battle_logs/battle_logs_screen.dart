@@ -137,9 +137,15 @@ class _CombatLogCard extends StatelessWidget {
             ? Colors.redAccent
             : Theme.of(context).colorScheme.primary;
 
+    final revealedCount = (log['revealedCount'] as num?)?.toInt() ??
+        (log['revealedBs'] as num?)?.toInt() ??
+        0;
+
     final details = type == 'ATTACK'
         ? 'Dead: ${(log['myDead'] as num?)?.toInt() ?? 0} • Survivors: ${_survivorCount(log['mySurvivors'])}'
-        : 'Revealed BS: ${(log['revealedBs'] as num?)?.toInt() ?? 0}';
+        : result == 'JAMMED'
+            ? 'Scouting was jammed by enemy defenses'
+            : 'Revealed soldiers: $revealedCount';
 
     return Card(
       child: Padding(
@@ -191,7 +197,15 @@ class _CombatLogCard extends StatelessWidget {
 
   int _survivorCount(dynamic survivors) {
     if (survivors is List) {
-      return survivors.length;
+      var total = 0;
+      for (final s in survivors) {
+        if (s is Map && s['count'] is num) {
+          total += (s['count'] as num).toInt();
+        } else {
+          total += 1;
+        }
+      }
+      return total;
     }
     if (survivors is num) {
       return survivors.toInt();
@@ -199,5 +213,3 @@ class _CombatLogCard extends StatelessWidget {
     return 0;
   }
 }
-
-

@@ -4,12 +4,20 @@ export const HOME_COLOR = '#2196F3';
 export const LOCATION_TTL_MS = 5 * 60_000;
 export const MAX_SPEED_KMH = 300;
 
+export const SCOUT_COST_SUPPORT = 1;
+export const COUNTER_SCOUT_REQUIRED_SUPPORT = 5;
+export const OUTPOST_TRANSMISSION_TAX = 0.2;
+
 export type SoldierType = 'WARRIOR' | 'SUPPORT';
 export type TerritoryType = 'HOME' | 'OUTPOST';
 export type GarrisonAction = 'DEPLOY' | 'WITHDRAW';
 export type RecruitStatus = 'SUCCESS' | 'SKIPPED';
 export type ScoutStatus = 'SUCCESS' | 'JAMMED';
 export type BattleResult = 'VICTORY' | 'DEFEAT';
+
+// Kept for backward compatibility during transition
+export type SoldierRarity = 'STANDARD' | 'ADVANCED' | 'PROTOTYPE';
+export type SoldierSkill = 'SCOUT' | 'JAMMER' | 'DECOY' | null;
 
 export interface AuthenticatedPlayer {
   id: string;
@@ -25,7 +33,7 @@ export interface PlayerLocation {
 }
 
 export interface PlayerStats {
-  biggestBattleSize: number;
+  biggestBattleBs: number;
   hexesClaimed: number;
   scannedDevices: number;
 }
@@ -44,6 +52,10 @@ export interface UserState extends AuthenticatedPlayer {
 export interface SoldierBucket {
   type: SoldierType;
   count: number;
+  // Optional fields kept for backward compatibility with existing clients/data
+  rarity?: SoldierRarity;
+  skill?: SoldierSkill;
+  totalBs?: number;
 }
 
 export interface HexRecord {
@@ -80,6 +92,7 @@ export interface ScoutLogEntry {
   h3Index: string;
   id: string;
   result: ScoutStatus;
+  revealedBs?: number;
   revealedCount: number;
   timestamp: string;
   type: 'SCOUT';
@@ -106,6 +119,7 @@ export interface MapHexagonView {
 
 export interface ArmyUpdatePayload {
   patrolCount: number;
+  reserveBs?: number;
   reserveCount: number;
 }
 
@@ -126,9 +140,11 @@ export interface RecruitResultPayload {
   bluetoothId: string;
   message: string;
   status: RecruitStatus;
+  soldierType?: SoldierType;
 }
 
 export interface ScoutResultPayload {
+  revealedBs?: number;
   revealedCount: number;
   status: ScoutStatus;
   targetH3Index: string;
@@ -145,6 +161,7 @@ export interface BattleResultPayload {
 export interface HexGarrisonPayload {
   soldierCount: number;
   composition: SoldierBucket[];
+  totalBs?: number;
 }
 
 export interface HexDetailFreePayload {
@@ -170,7 +187,7 @@ export interface HexDetailOwnedPayload {
 export interface HexDetailEnemyPayload {
   canAttack: boolean;
   canScout: boolean;
-  fogOfWar: '??? soldiers';
+  fogOfWar: '??? soldiers' | '??? BS';
   h3Index: string;
   ownerName: string;
   state: 'ENEMY';

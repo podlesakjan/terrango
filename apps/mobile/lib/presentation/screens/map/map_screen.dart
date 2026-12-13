@@ -809,9 +809,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
         coordinates: viewportPolygon,
         resolution: 9,
       );
-      // H3's polyfill selects cells based on their center. Include cells at
-      // each viewport corner and one neighboring ring so boundary cells stay
-      // present while the user makes a small pan.
       final viewportIndexes = <BigInt>{
         ...polygonIndexes,
         ...viewportPolygon.map((point) => _h3.geoToH3(point, 9)),
@@ -829,7 +826,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
         for (final index in visibleIndexes) {
           _pendingH3Indexes[index] = now;
         }
-        controller.connect(visibleH3Indexes: visibleIndexes);
+        controller.connect();
+        controller.subscribeToVisibleHexes(visibleIndexes);
         _schedulePendingHexRetry();
         return;
       }
@@ -837,29 +835,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
       final newIndexes = visibleIndexes.where(
         (index) => !_loadedH3Indexes.contains(index) && !_pendingH3Indexes.containsKey(index),
       ).toSet();
-      final retryIndexes = visibleIndexes.where(
-        (index) {
-          final requestedAt = _pendingH3Indexes[index];
-          return requestedAt != null && now.difference(requestedAt) >= const Duration(seconds: 3);
-        },
-      ).toSet();
 
       if (newIndexes.isNotEmpty) {
         for (final index in newIndexes) {
           _pendingH3Indexes[index] = now;
         }
-        controller.sendVisibleArea(newIndexes);
-      }
-      if (retryIndexes.isNotEmpty) {
-        for (final index in retryIndexes) {
-          _pendingH3Indexes[index] = now;
-        }
-        controller.retryVisibleArea(retryIndexes);
+        controller.subscribeToVisibleHexes(newIndexes);
       }
       _schedulePendingHexRetry();
     } catch (_) {
-      // The native map can still be laying out after the style callback.
-      // Retrying is essential because there may be no later camera event.
       _retryViewportSync();
     } finally {
       _viewportSyncInProgress = false;
@@ -1063,15 +1047,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
     _showInfo(
       burnSupportCount == null
-          ? 'Reinforcement request sent with transit losses.'
-          : 'Reinforcement request sent by burning 1 SUPPORT.',
+          ? 'Reinforcement request sent with transit losses (20%).'
+          : 'Reinforcement request sent by burning 1 SUPPORT (0% losses).',
     );
   }
 
   Future<void> _scoutHex(HexTile hex) async {
     final controller = ref.read(gameSocketEventControllerProvider);
     controller.sendScoutHex(hex.h3Index);
-    _showInfo('Scout action was sent.');
+    _showInfo('Scout action was sent (cost: 1 Support).');
   }
 
   Future<void> _attackHex(HexTile hex, List<Map<String, dynamic>> composition) async {
@@ -1140,11 +1124,13 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final status = (payload['status'] as String?)?.toUpperCase();
     final targetH3Index = payload['targetH3Index'] as String?;
     if (status == 'JAMMED') {
-      return 'Scout was jammed${targetH3Index != null ? ' for $targetH3Index' : ''}.';
+      return 'Scout was jammed${targetH3Index != null ? ' for $targetH3Index' : ''} (Enemy Support garrison blocked radar).';
     }
     if (status == 'SUCCESS') {
-      final revealedBs = (payload['revealedBs'] as num?)?.toInt();
-      return 'Scout succeeded${targetH3Index != null ? ' on $targetH3Index' : ''}: ${revealedBs ?? 0} BS revealed.';
+      final revealedCount = (payload['revealedCount'] as num?)?.toInt() ??
+          (payload['revealedBs'] as num?)?.toInt() ??
+          0;
+      return 'Scout succeeded${targetH3Index != null ? ' on $targetH3Index' : ''}: $revealedCount soldiers garrisoned.';
     }
     return 'Scout result received.';
   }
@@ -1156,12 +1142,20 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
     final result = (payload['result'] as String?)?.toUpperCase() ?? 'UNKNOWN';
     final targetH3Index = payload['h3Index'] as String?;
-    final dead = (payload['myDeadCount'] as num?)?.toInt();
+    final dead = (payload['myDeadCount'] as num?)?.toInt() ?? 0;
     final survivors = payload['mySurvivors'];
-    final survivorCount = survivors is List ? survivors.length : 0;
+    var survivorCount = 0;
+    if (survivors is List) {
+      for (final s in survivors) {
+        if (s is Map && s['count'] is num) {
+          survivorCount += (s['count'] as num).toInt();
+        } else {
+          survivorCount += 1;
+        }
+      }
+    }
     return 'Battle $result${targetH3Index != null ? ' on $targetH3Index' : ''}: $dead dead, $survivorCount survivors.';
   }
-
 }
 
 class _InitialLocationLoading extends StatelessWidget {
@@ -1506,7 +1500,6 @@ class _HexContextSheetState extends ConsumerState<_HexContextSheet> {
     final canChangeCenter = territoryType == 'HOME' || detail['isCenter'] == true;
     final bonus = (detail['backgroundBonusPercent'] as num?)?.toInt() ?? 0;
     final garrisonSoldiers = (garrison['soldierCount'] as num?)?.toInt() ?? 0;
-    final garrisonBs = (garrison['totalBs'] as num?)?.toInt() ?? 0;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1529,9 +1522,9 @@ class _HexContextSheetState extends ConsumerState<_HexContextSheet> {
             padding: EdgeInsets.only(bottom: 8),
             child: Text('Only hexes inside the Home Territory can be assigned as the center.'),
           ),
-        Text('Garrison: $garrisonSoldiers soldiers / $garrisonBs BS'),
+        Text('Garrison: $garrisonSoldiers soldiers'),
         const SizedBox(height: 4),
-        Text('Background Bonus: +$bonus% per neighboring owned hex'),
+        Text('Background Bonus: +$bonus% defense bonus (from neighboring owned hexes)'),
         const SizedBox(height: 12),
         _BucketActionList(
           title: 'Current garrison',
@@ -1580,7 +1573,7 @@ class _HexContextSheetState extends ConsumerState<_HexContextSheet> {
               )
             else ...[
               _BucketAction(
-                label: 'Burn 1 Support',
+                label: 'Burn 1 Support (0% loss)',
                 enabled: defenseActive,
                 onPressed: (bucket) async {
                   final count = await _promptCount(bucket, 'Send reinforced outpost support');
@@ -1591,10 +1584,10 @@ class _HexContextSheetState extends ConsumerState<_HexContextSheet> {
                 },
               ),
               _BucketAction(
-                label: 'Send with 40% losses',
+                label: 'Send with 20% tax',
                 enabled: defenseActive,
                 onPressed: (bucket) async {
-                  final count = await _promptCount(bucket, 'Send lossy reinforcements');
+                  final count = await _promptCount(bucket, 'Send reinforcements (20% loss)');
                   if (count == null) {
                     return;
                   }
@@ -1627,24 +1620,19 @@ class _HexContextSheetState extends ConsumerState<_HexContextSheet> {
       children: [
         Text('Owner: ${(detail['ownerName'] as String?) ?? 'Unknown'}'),
         const SizedBox(height: 8),
-        Text('Fog of war: ${(detail['fogOfWar'] as String?) ?? '??? BS'}'),
+        Text('Fog of war: ${(detail['fogOfWar'] as String?) ?? '??? soldiers'}'),
         const SizedBox(height: 12),
         Row(
           children: [
             FilledButton.tonal(
               onPressed: canScout ? widget.onScoutPressed : null,
-              child: const Text('Scout'),
-            ),
-            const SizedBox(width: 8),
-            FilledButton(
-              onPressed: null,
-              child: const Text('ATTACK!'),
+              child: const Text('Scout (costs 1 Support)'),
             ),
           ],
         ),
         const SizedBox(height: 8),
         if (!canScout)
-          const Text('Scouting requires a Support unit with the Scout skill while standing in this hex.'),
+          const Text('Scouting costs 1 Support unit in reserves and requires you to stand in this hex.'),
         if (!_isStandingInHex)
           const Padding(
             padding: EdgeInsets.only(top: 4),
@@ -1692,15 +1680,9 @@ class _HexContextSheetState extends ConsumerState<_HexContextSheet> {
 
   Map<String, dynamic> _payloadFromBucket(SoldierBucketSummary bucket, int count) {
     final safeCount = count.clamp(1, bucket.count);
-    final totalBs = bucket.count <= 0
-        ? 0
-        : ((bucket.totalBs * safeCount) / bucket.count).round();
     return {
       'type': bucket.type,
-      'rarity': bucket.rarity,
-      'skill': bucket.skill,
       'count': safeCount,
-      'totalBs': totalBs,
     };
   }
 
@@ -1800,7 +1782,7 @@ class _BucketActionList extends StatelessWidget {
                     children: [
                       Text(_bucketLabel(bucket), style: Theme.of(context).textTheme.titleSmall),
                       const SizedBox(height: 4),
-                      Text('Count ${bucket.count} • ${bucket.totalBs} BS total'),
+                      Text('${bucket.count} soldiers available'),
                       const SizedBox(height: 10),
                       Wrap(
                         spacing: 8,
@@ -1826,18 +1808,7 @@ class _BucketActionList extends StatelessWidget {
   }
 
   static String _bucketLabel(SoldierBucketSummary bucket) {
-    final rarity = bucket.rarity.toLowerCase();
-    final rarityLabel = rarity.isEmpty
-        ? bucket.rarity
-        : '${rarity[0].toUpperCase()}${rarity.substring(1)}';
-    if (bucket.type == 'SUPPORT' && bucket.skill != null) {
-      final skill = bucket.skill!.toLowerCase();
-      final skillLabel = skill.isEmpty
-          ? bucket.skill!
-          : '${skill[0].toUpperCase()}${skill.substring(1)}';
-      return '$rarityLabel Support • $skillLabel';
-    }
-    return '$rarityLabel ${bucket.type == 'WARRIOR' ? 'Warrior' : 'Support'}';
+    return bucket.type == 'WARRIOR' ? 'Warrior' : 'Support';
   }
 }
 

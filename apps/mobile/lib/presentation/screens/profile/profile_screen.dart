@@ -60,7 +60,7 @@ class ProfileScreen extends ConsumerWidget {
                 Text('Statistics', style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 8),
                 _StatCard(label: 'Hexes conquered', value: stats['hexesClaimed']?.toString() ?? '0'),
-                _StatCard(label: 'Biggest battle BS', value: stats['biggestBattleBs']?.toString() ?? '0'),
+                _StatCard(label: 'Biggest battle (units)', value: stats['biggestBattleBs']?.toString() ?? '0'),
                 _StatCard(label: 'Scanned Bluetooth devices', value: stats['scannedDevices']?.toString() ?? '0'),
                 const SizedBox(height: 16),
                 Text('Technical toggles', style: Theme.of(context).textTheme.titleLarge),
@@ -214,4 +214,3 @@ class _StatCard extends StatelessWidget {
     );
   }
 }
-

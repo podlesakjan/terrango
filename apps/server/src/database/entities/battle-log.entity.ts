@@ -27,8 +27,9 @@ export class BattleLogEntity {
   @Column('integer', { nullable: true })
   revealedBs!: number | null;
 
+  @Column('integer', { nullable: true })
+  revealedCount!: number | null;
+
   @Column('timestamp', { default: () => 'CURRENT_TIMESTAMP' })
   timestamp!: Date;
 }
-
-
