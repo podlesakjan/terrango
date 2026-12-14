@@ -307,6 +307,17 @@ class TerritoryListNotifier
     }
   }
 
+  Future<void> renameTerritory({
+    required String territoryId,
+    required String name,
+  }) async {
+    await api.renameTerritory(
+      territoryId: territoryId,
+      name: name,
+    );
+    await refresh();
+  }
+
   @override
   void dispose() {
     _socketSubscription?.cancel();
