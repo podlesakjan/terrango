@@ -43,11 +43,11 @@ export class HexRepository {
     });
   }
 
-  async addGarrisonSoldier(h3Index: string, soldierId: string): Promise<void> {
+  async addGarrisonSoldier(_h3Index: string, _soldierId: string): Promise<void> {
     throw new Error('addGarrisonSoldier is deprecated; use addGarrisonComposition');
   }
 
-  async removeGarrisonSoldier(h3Index: string, soldierId: string): Promise<void> {
+  async removeGarrisonSoldier(_h3Index: string, _soldierId: string): Promise<void> {
     throw new Error('removeGarrisonSoldier is deprecated; use removeGarrisonComposition');
   }
 

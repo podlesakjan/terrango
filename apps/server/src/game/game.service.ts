@@ -22,7 +22,6 @@ import { HexEntity, TerritoryEntity } from '../database/entities';
 
 import {
   ArmyUpdatePayload,
-  AuthenticatedPlayer,
   BattleLogEntry,
   BattleResult,
   BattleResultPayload,
@@ -43,8 +42,6 @@ import {
   ScoutResultPayload,
   ScoutStatus,
   SoldierBucket,
-  SoldierRarity,
-  SoldierSkill,
   SoldierType,
   TerritoryRecord,
   TerritoryUpdatePayload,
@@ -607,7 +604,7 @@ export class GameService implements OnModuleInit {
       this.addToGarrisonComposition(h3Index, toGarrison);
       this.removeFromReserveComposition(userId, toGarrison);
     } else {
-      const toReserve = this.requireGarrisonComposition(userId, h3Index, composition, 'composition');
+      const toReserve = this.requireGarrisonComposition(h3Index, composition, 'composition');
       this.removeFromGarrisonComposition(h3Index, toReserve);
       this.addToReserveComposition(userId, toReserve);
     }
@@ -1793,7 +1790,6 @@ export class GameService implements OnModuleInit {
   }
 
   private requireGarrisonComposition(
-    userId: string,
     h3Index: string,
     requested: SoldierBucket[],
     fieldName: string,
