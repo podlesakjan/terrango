@@ -240,8 +240,150 @@ class PersistedBoolNotifier extends StateNotifier<bool> {
     if (state == value) {
       return;
     }
-    state = value;
     await _store.writeBool(_key, value);
+    state = value;
+  }
+}
+
+class ArmyOverviewNotifier extends StateNotifier<AsyncValue<ArmyOverview>> {
+  ArmyOverviewNotifier({
+    required this.api,
+    required this.controller,
+  }) : super(const AsyncValue.loading()) {
+    _socketSubscription = controller.events.listen((event) {
+      final name = event['event'] as String?;
+      if (name == 'army_update') {
+        unawaited(refreshFromBarracks());
+      }
+    });
+    unawaited(refreshFromBarracks());
+  }
+
+  final GameApiDataSource api;
+  final GameSocketEventController controller;
+  StreamSubscription<dynamic>? _socketSubscription;
+
+  Future<void> refreshFromBarracks() async {
+    try {
+      final overview = await api.getBarracksOverview();
+      state = AsyncValue.data(overview);
+    } catch (error, stackTrace) {
+      state = AsyncValue.error(error, stackTrace);
+    }
+  }
+
+  @override
+  void dispose() {
+    _socketSubscription?.cancel();
+    super.dispose();
+  }
+}
+
+class TerritoryListNotifier
+    extends StateNotifier<AsyncValue<Map<String, dynamic>>> {
+  TerritoryListNotifier({
+    required this.api,
+    required this.controller,
+  }) : super(const AsyncValue.loading()) {
+    _socketSubscription = controller.events.listen((event) {
+      final name = event['event'] as String?;
+      if (name == 'territory_update') {
+        unawaited(refresh());
+      }
+    });
+    unawaited(refresh());
+  }
+
+  final GameApiDataSource api;
+  final GameSocketEventController controller;
+  StreamSubscription<dynamic>? _socketSubscription;
+
+  Future<void> refresh() async {
+    try {
+      final list = await api.getTerritoryList();
+      state = AsyncValue.data(list);
+    } catch (error, stackTrace) {
+      state = AsyncValue.error(error, stackTrace);
+    }
+  }
+
+  Future<void> renameTerritory({
+    required String territoryId,
+    required String name,
+  }) async {
+    await api.renameTerritory(
+      territoryId: territoryId,
+      name: name,
+    );
+    await refresh();
+  }
+
+  @override
+  void dispose() {
+    _socketSubscription?.cancel();
+    super.dispose();
+  }
+}
+
+class BattleLogsNotifier
+    extends StateNotifier<AsyncValue<List<Map<String, dynamic>>>> {
+  BattleLogsNotifier({
+    required this.api,
+    required this.controller,
+  }) : super(const AsyncValue.loading()) {
+    _socketSubscription = controller.events.listen((event) {
+      final name = event['event'] as String?;
+      if (name == 'battle_result' || name == 'scout_result') {
+        unawaited(refresh());
+      }
+    });
+    unawaited(refresh());
+  }
+
+  final GameApiDataSource api;
+  final GameSocketEventController controller;
+  StreamSubscription<dynamic>? _socketSubscription;
+
+  Future<void> refresh() async {
+    try {
+      final list = await api.getBattleLogs();
+      state = AsyncValue.data(list);
+    } catch (error, stackTrace) {
+      state = AsyncValue.error(error, stackTrace);
+    }
+  }
+
+  @override
+  void dispose() {
+    _socketSubscription?.cancel();
+    super.dispose();
+  }
+}
+
+class ProfileNotifier extends StateNotifier<AsyncValue<Map<String, dynamic>>> {
+  ProfileNotifier(this.api, this.authNotifier) : super(const AsyncValue.loading()) {
+    unawaited(refresh());
+  }
+
+  final GameApiDataSource api;
+  final AuthSessionNotifier authNotifier;
+
+  Future<void> refresh() async {
+    try {
+      final profile = await api.getProfile();
+      state = AsyncValue.data(profile);
+    } catch (error, stackTrace) {
+      state = AsyncValue.error(error, stackTrace);
+    }
+  }
+
+  Future<void> changeNickname(String nickname) async {
+    await api.changeNickname(nickname: nickname);
+    await refresh();
+  }
+
+  Future<void> logout() async {
+    await authNotifier.clear();
   }
 }
 
@@ -250,18 +392,13 @@ class GameSocketEventController {
     _socketSubscription = socket.stream.listen(_handleRawMessage);
     socket.onConnected(() {
       _connected = true;
-      if (!_hasConnectedOnce) {
-        _hasConnectedOnce = true;
-        _emitSnapshotRequest();
-        return;
-      }
       _emitResumeSession();
-      _emitMapSubscribe();
+      _emitSnapshotRequest();
     });
     socket.onReconnected(() {
       _connected = true;
       _emitResumeSession();
-      _emitMapSubscribe();
+      _emitSnapshotRequest();
     });
     socket.onDisconnected((_) {
       _connected = false;
@@ -271,52 +408,30 @@ class GameSocketEventController {
   final GameSocketDataSource socket;
   final StreamController<Map<String, dynamic>> _eventsController =
       StreamController<Map<String, dynamic>>.broadcast();
-  StreamSubscription<dynamic>? _socketSubscription;
-  bool _connected = false;
-  bool _hasConnectedOnce = false;
+
   final Set<String> _visibleH3Indexes = <String>{};
   DateTime _lastSyncTimestamp = DateTime.now().toUtc();
+  StreamSubscription<dynamic>? _socketSubscription;
+  bool _connected = false;
 
   Stream<Map<String, dynamic>> get events => _eventsController.stream;
 
-  void connect({Iterable<String>? visibleH3Indexes}) {
-    if (visibleH3Indexes != null) {
-      _visibleH3Indexes.addAll(visibleH3Indexes);
-    }
-    socket.connect();
+  void connect() => socket.connect();
+
+  void disconnect() => socket.disconnect();
+
+  void subscribeToVisibleHexes(Iterable<String> h3Indexes) {
+    final newIndexes = h3Indexes
+        .where((index) => index.trim().isNotEmpty)
+        .map((index) => index.trim())
+        .toSet();
+
+    _visibleH3Indexes.addAll(newIndexes);
+    _emitMapSubscribe(newIndexes);
   }
 
   void resumeSession() {
-    if (!_connected) {
-      socket.connect();
-      return;
-    }
     _emitResumeSession();
-  }
-
-  void disconnect() {
-    socket.disconnect();
-  }
-
-  void sendVisibleArea(Iterable<String> visibleH3Indexes) {
-    final newVisibleH3Indexes = visibleH3Indexes
-        .where(_visibleH3Indexes.add)
-        .toList(growable: false);
-    if (newVisibleH3Indexes.isEmpty) {
-      return;
-    }
-    _emitMapSubscribe(newVisibleH3Indexes);
-  }
-
-  /// Retries a request whose response did not arrive. Normal viewport updates
-  /// must use [sendVisibleArea], which preserves the subscription cache.
-  void retryVisibleArea(Iterable<String> visibleH3Indexes) {
-    final indexes = visibleH3Indexes.toSet();
-    if (indexes.isEmpty) {
-      return;
-    }
-    _visibleH3Indexes.addAll(indexes);
-    _emitMapSubscribe(indexes);
   }
 
   void sendLocationUpdate({
@@ -335,11 +450,11 @@ class GameSocketEventController {
 
   void sendRecruitDevice({
     required String bluetoothId,
-    required Map<String, dynamic> calculatedSoldier,
+    Map<String, dynamic>? calculatedSoldier,
   }) {
     socket.emit('recruit_device', {
       'bluetoothId': bluetoothId,
-      'calculatedSoldier': calculatedSoldier,
+      if (calculatedSoldier != null) 'calculatedSoldier': calculatedSoldier,
     });
   }
 
@@ -478,47 +593,44 @@ class SessionSyncState {
 }
 
 class SessionSyncNotifier extends StateNotifier<SessionSyncState> {
-  SessionSyncNotifier(this._controller) : super(const SessionSyncState()) {
-    _subscription = _controller.events.listen(_onEvent);
+  SessionSyncNotifier(this.controller) : super(const SessionSyncState()) {
+    _subscription = controller.events.listen(_onEvent);
   }
 
-  final GameSocketEventController _controller;
+  final GameSocketEventController controller;
   StreamSubscription<Map<String, dynamic>>? _subscription;
 
-  void _onEvent(Map<String, dynamic> eventEnvelope) {
-    final eventName = eventEnvelope['event'] as String?;
-    final payload = eventEnvelope['data'];
-    if (payload is! Map<String, dynamic>) {
+  void _onEvent(Map<String, dynamic> envelope) {
+    final event = envelope['event'] as String?;
+    final data = envelope['data'] as Map<String, dynamic>?;
+
+    if (data == null) {
       return;
     }
 
     final now = DateTime.now().toUtc();
-    if (eventName == 'map_snapshot') {
-      state = state.copyWith(mapSnapshot: payload, lastProcessedAt: now);
-      return;
-    }
-    if (eventName == 'map_grid_update') {
-      state = state.copyWith(mapGridUpdate: payload, lastProcessedAt: now);
-      return;
-    }
-    if (eventName == 'hex_detail_update') {
-      state = state.copyWith(hexDetailUpdate: payload, lastProcessedAt: now);
-      return;
-    }
-    if (eventName == 'army_update') {
-      state = state.copyWith(armyUpdate: payload, lastProcessedAt: now);
-      return;
-    }
-    if (eventName == 'territory_update') {
-      state = state.copyWith(territoryUpdate: payload, lastProcessedAt: now);
-      return;
-    }
-    if (eventName == 'scout_result') {
-      state = state.copyWith(scoutResult: payload, lastProcessedAt: now);
-      return;
-    }
-    if (eventName == 'battle_result') {
-      state = state.copyWith(battleResult: payload, lastProcessedAt: now);
+    switch (event) {
+      case 'map_snapshot':
+        state = state.copyWith(mapSnapshot: data, lastProcessedAt: now);
+        break;
+      case 'map_grid_update':
+        state = state.copyWith(mapGridUpdate: data, lastProcessedAt: now);
+        break;
+      case 'hex_detail_update':
+        state = state.copyWith(hexDetailUpdate: data, lastProcessedAt: now);
+        break;
+      case 'army_update':
+        state = state.copyWith(armyUpdate: data, lastProcessedAt: now);
+        break;
+      case 'territory_update':
+        state = state.copyWith(territoryUpdate: data, lastProcessedAt: now);
+        break;
+      case 'scout_result':
+        state = state.copyWith(scoutResult: data, lastProcessedAt: now);
+        break;
+      case 'battle_result':
+        state = state.copyWith(battleResult: data, lastProcessedAt: now);
+        break;
     }
   }
 
@@ -526,145 +638,5 @@ class SessionSyncNotifier extends StateNotifier<SessionSyncState> {
   void dispose() {
     _subscription?.cancel();
     super.dispose();
-  }
-}
-
-class ArmyOverviewNotifier extends StateNotifier<AsyncValue<ArmyOverview>> {
-  ArmyOverviewNotifier({required this.api, required this.controller})
-    : super(const AsyncValue.loading()) {
-    _bootstrap();
-  }
-
-  final GameApiDataSource api;
-  final GameSocketEventController controller;
-  StreamSubscription<Map<String, dynamic>>? _eventSubscription;
-
-  Future<void> _bootstrap() async {
-    await refreshFromBarracks();
-    _eventSubscription = controller.events.listen(_onSocketEvent);
-  }
-
-  Future<void> refreshFromBarracks() async {
-    try {
-      final overview = await api.getBarracksOverview();
-      state = AsyncValue.data(overview);
-    } catch (error, stackTrace) {
-      state = AsyncValue.error(error, stackTrace);
-    }
-  }
-
-  void _onSocketEvent(Map<String, dynamic> message) {
-    final event = message['event'] as String?;
-    if (event != 'army_update') {
-      return;
-    }
-
-    unawaited(refreshFromBarracks());
-  }
-
-  @override
-  void dispose() {
-    _eventSubscription?.cancel();
-    super.dispose();
-  }
-}
-
-class TerritoryListNotifier extends StateNotifier<AsyncValue<Map<String, dynamic>>> {
-  TerritoryListNotifier({required this.api, required this.controller})
-    : super(const AsyncValue.loading()) {
-    unawaited(refresh());
-    _eventSubscription = controller.events.listen(_onSocketEvent);
-  }
-
-  final GameApiDataSource api;
-  final GameSocketEventController controller;
-  StreamSubscription<Map<String, dynamic>>? _eventSubscription;
-
-  void _onSocketEvent(Map<String, dynamic> message) {
-    final event = message['event'] as String?;
-    if (event == 'territory_update') {
-      unawaited(refresh());
-    }
-  }
-
-  Future<void> refresh() async {
-    try {
-      state = AsyncValue.data(await api.getTerritoryList());
-    } catch (error, stackTrace) {
-      state = AsyncValue.error(error, stackTrace);
-    }
-  }
-
-  Future<void> renameTerritory({
-    required String territoryId,
-    required String name,
-  }) async {
-    await api.renameTerritory(territoryId: territoryId, name: name);
-    await refresh();
-  }
-
-  @override
-  void dispose() {
-    _eventSubscription?.cancel();
-    super.dispose();
-  }
-}
-
-class BattleLogsNotifier extends StateNotifier<AsyncValue<List<Map<String, dynamic>>>> {
-  BattleLogsNotifier({required this.api, required this.controller})
-    : super(const AsyncValue.loading()) {
-    unawaited(refresh());
-    _eventSubscription = controller.events.listen(_onSocketEvent);
-  }
-
-  final GameApiDataSource api;
-  final GameSocketEventController controller;
-  StreamSubscription<Map<String, dynamic>>? _eventSubscription;
-
-  void _onSocketEvent(Map<String, dynamic> message) {
-    final event = message['event'] as String?;
-    if (event == 'battle_result' || event == 'scout_result') {
-      unawaited(refresh());
-    }
-  }
-
-  Future<void> refresh() async {
-    try {
-      state = AsyncValue.data(await api.getBattleLogs());
-    } catch (error, stackTrace) {
-      state = AsyncValue.error(error, stackTrace);
-    }
-  }
-
-  @override
-  void dispose() {
-    _eventSubscription?.cancel();
-    super.dispose();
-  }
-}
-
-class ProfileNotifier extends StateNotifier<AsyncValue<Map<String, dynamic>>> {
-  ProfileNotifier(this.api, this.sessionNotifier) : super(const AsyncValue.loading()) {
-    unawaited(refresh());
-  }
-
-  final GameApiDataSource api;
-  final AuthSessionNotifier sessionNotifier;
-
-  Future<void> refresh() async {
-    try {
-      state = AsyncValue.data(await api.getProfile());
-    } catch (error, stackTrace) {
-      state = AsyncValue.error(error, stackTrace);
-    }
-  }
-
-  Future<void> changeNickname(String nickname) async {
-    await api.changeNickname(nickname: nickname);
-    final session = sessionNotifier.state.valueOrNull;
-    if (session != null) {
-      await sessionNotifier.saveSession(AuthSession(userId: session.userId, token: session.token));
-    }
-    await refresh();
   }
 }
