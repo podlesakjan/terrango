@@ -11,7 +11,11 @@ import 'package:h3_flutter/h3_flutter.dart';
 import 'package:mapbox_maps_flutter/mapbox_maps_flutter.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../../../core/config/app_config.dart';
 import '../../../core/routing/app_router.dart';
+import '../../../core/services/background_tracking_service.dart';
+import '../../../core/theme/hex_theme.dart';
+import '../../../data/datasources/game_api_data_source.dart';
 import '../../../domain/entities/army_overview.dart';
 import '../../../domain/entities/hex_tile.dart';
 import '../../providers/app_providers.dart';
@@ -515,15 +519,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
       FillLayer(
         id: _hexFillLayerId,
         sourceId: _hexSourceId,
-        fillOpacity: 0.4,
+        fillOpacity: HexTheme.fillOpacity,
         fillColorExpression: [
           'match',
           ['get', 'state'],
           'owned',
-          '#2196F3',
+          HexTheme.fillOwned,
           'enemy',
-          '#E53935',
-          '#9E9E9E',
+          HexTheme.fillEnemy,
+          HexTheme.fillFree,
         ],
       ),
     );
@@ -532,22 +536,22 @@ class _MapScreenState extends ConsumerState<MapScreen>
       LineLayer(
         id: _hexLineLayerId,
         sourceId: _hexSourceId,
-        lineOpacity: 0.95,
+        lineOpacity: HexTheme.lineOpacity,
         lineColorExpression: [
           'case',
           ['==', ['get', 'isCurrent'], true],
-          '#FFD54F',
+          HexTheme.strokeCurrentLocation,
           ['==', ['get', 'state'], 'owned'],
-          '#1976D2',
+          HexTheme.strokeOwned,
           ['==', ['get', 'state'], 'enemy'],
-          '#D32F2F',
-          '#757575',
+          HexTheme.strokeEnemy,
+          HexTheme.strokeFree,
         ],
         lineWidthExpression: [
           'case',
           ['==', ['get', 'isCurrent'], true],
-          3.4,
-          2.2,
+          HexTheme.strokeWidthCurrentLocation,
+          HexTheme.strokeWidthDefault,
         ],
       ),
     );

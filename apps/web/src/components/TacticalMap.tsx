@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import { cellToBoundary, latLngToCell, gridDisk } from 'h3-js';
 import { MapHexagonView } from '../types/game';
+import { HEX_THEME } from '../config/hexTheme';
 
 interface TacticalMapProps {
   hexagons: Map<string, MapHexagonView>;
@@ -86,13 +87,13 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
       currentLayerKeys.delete(h3Index);
       const isSelected = selectedHexIndex === h3Index;
 
-      let color = hex.color ?? '#64748b';
-      let fillColor = hex.color ?? '#334155';
-      let fillOpacity = 0.35;
+      let color = hex.color ?? HEX_THEME.stroke.free;
+      let fillColor = hex.color ?? HEX_THEME.fill.free;
+      let fillOpacity = HEX_THEME.opacity.fillDefault;
 
       if (isSelected) {
-        color = '#38bdf8';
-        fillOpacity = 0.65;
+        color = HEX_THEME.stroke.selected;
+        fillOpacity = HEX_THEME.opacity.fillSelected;
       }
 
       const existingLayer = polygonLayersRef.current.get(h3Index);
@@ -102,7 +103,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
           color,
           fillColor,
           fillOpacity,
-          weight: isSelected ? 3 : 1.5,
+          weight: isSelected ? HEX_THEME.weight.selected : HEX_THEME.weight.default,
         });
       } else {
         try {
@@ -113,7 +114,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
             color,
             fillColor,
             fillOpacity,
-            weight: isSelected ? 3 : 1.5,
+            weight: isSelected ? HEX_THEME.weight.selected : HEX_THEME.weight.default,
           });
 
           polygon.on('click', () => onSelectHex(h3Index));
