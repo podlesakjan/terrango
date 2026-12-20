@@ -10,6 +10,16 @@ interface TacticalMapProps {
   onBoundsChanged: (visibleIndexes: string[]) => void;
 }
 
+const mapboxToken = import.meta.env.VITE_MAPBOX_ACCESS_TOKEN || '';
+const rawStyleUri =
+  import.meta.env.VITE_MAPBOX_DARK_STYLE_URI ||
+  import.meta.env.VITE_MAPBOX_STYLE_URI ||
+  'mapbox://styles/mapbox/dark-v11';
+const defaultZoom = Number(import.meta.env.VITE_MAP_DEFAULT_ZOOM || '14.0') || 14;
+
+// Extract style ID from format mapbox://styles/{owner}/{styleId} or {owner}/{styleId}
+const styleId = rawStyleUri.replace('mapbox://styles/', '').trim();
+
 export const TacticalMap: React.FC<TacticalMapProps> = ({
   hexagons,
   selectedHexIndex,
@@ -28,16 +38,18 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
     const map = L.map(mapContainerRef.current, {
       zoomControl: false,
       attributionControl: false,
-    }).setView([50.0755, 14.4378], 15);
+    }).setView([50.0755, 14.4378], defaultZoom);
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
 
-    // Dark futuristics tiles (CartoDB Dark Matter)
+    // Mapbox Raster Tiles via Styles API
     L.tileLayer(
-      'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+      `https://api.mapbox.com/styles/v1/${styleId}/tiles/512/{z}/{x}/{y}@2x?access_token=${mapboxToken}`,
       {
         maxZoom: 19,
-        subdomains: 'abcd',
+        tileSize: 512,
+        zoomOffset: -1,
+        attribution: '© Mapbox © OpenStreetMap',
       },
     ).addTo(map);
 
