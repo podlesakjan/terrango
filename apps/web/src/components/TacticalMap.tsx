@@ -86,10 +86,11 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
     hexagons.forEach((hex, h3Index) => {
       currentLayerKeys.delete(h3Index);
       const isSelected = selectedHexIndex === h3Index;
+      const isFree = !hex.color;
 
       let color = hex.color ?? HEX_THEME.stroke.free;
       let fillColor = hex.color ?? HEX_THEME.fill.free;
-      let fillOpacity = HEX_THEME.opacity.fillDefault;
+      let fillOpacity = isFree ? HEX_THEME.opacity.fillFree : HEX_THEME.opacity.fillDefault;
 
       if (isSelected) {
         color = HEX_THEME.stroke.selected;

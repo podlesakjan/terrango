@@ -7,7 +7,7 @@ export const HEX_THEME = {
   fill: {
     owned: '#2196F3',
     enemy: '#E53935',
-    free: '#334155',
+    free: 'transparent',
   },
   stroke: {
     owned: '#2196F3',
@@ -21,6 +21,7 @@ export const HEX_THEME = {
   },
   opacity: {
     fillDefault: 0.35,
+    fillFree: 0.0,
     fillSelected: 0.65,
   },
 } as const;

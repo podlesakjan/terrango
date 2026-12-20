@@ -4,7 +4,7 @@ abstract class HexTheme {
   // Fill colors
   static const String fillOwned = '#2196F3';
   static const String fillEnemy = '#E53935';
-  static const String fillFree = '#9E9E9E';
+  static const String fillFree = 'rgba(0, 0, 0, 0)';
   static const double fillOpacity = 0.4;
 
   // Stroke / Line colors

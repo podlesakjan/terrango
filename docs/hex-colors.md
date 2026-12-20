@@ -17,7 +17,7 @@ Použití: `apps/mobile/lib/presentation/screens/map/map_screen.dart`
 | :--- | :--- | :--- | :--- | :--- |
 | **Vlastní (`owned`)** | `#2196F3` | `#1976D2` | `2.2` | `0.4` |
 | **Nepřátelský (`enemy`)** | `#E53935` | `#D32F2F` | `2.2` | `0.4` |
-| **Volný / Neutrální (`free`)** | `#9E9E9E` | `#757575` | `2.2` | `0.4` |
+| **Volný / Neutrální (`free`)** | `transparent` (`rgba(0,0,0,0)`) | `#757575` | `2.2` | `0.0` (plně průhledný) |
 | **Aktuální pozice hráče (`current`)** | — *(použije barvu stavu)* | `#FFD54F` | `3.4` | — |
 
 *Poznámka: Průhlednost ohraničení je fixně `0.95`.*
@@ -35,7 +35,7 @@ Použití: `apps/web/src/components/TacticalMap.tsx`
 | :--- | :--- | :--- | :--- | :--- |
 | **Vlastní (`owned`)** | `#2196F3` | `#2196F3` | `1.5` | `0.35` |
 | **Nepřátelský (`enemy`)** | `#E53935` | `#E53935` | `1.5` | `0.35` |
-| **Volný / Neutrální (`free`)** | `#334155` | `#64748B` | `1.5` | `0.35` |
+| **Volný / Neutrální (`free`)** | `transparent` | `#64748B` | `1.5` | `0.0` (plně průhledný) |
 | **Vybraný hex (`selected`)** | — *(použije barvu stavu)* | `#38BDF8` | `3.0` | `0.65` |
 
 ---
