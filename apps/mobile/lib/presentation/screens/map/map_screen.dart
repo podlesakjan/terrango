@@ -12,6 +12,7 @@ import 'package:mapbox_maps_flutter/mapbox_maps_flutter.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../../core/config/app_config.dart';
+import '../../../core/config/map_config.dart';
 import '../../../core/routing/app_router.dart';
 import '../../../core/services/background_tracking_service.dart';
 import '../../../core/theme/hex_theme.dart';
@@ -192,7 +193,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       return;
     }
 
-    _locationHeartbeatTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+    _locationHeartbeatTimer = Timer.periodic(MapDisplayConfig.locationHeartbeatInterval, (_) {
       _sendLocationUpdateFromCurrentPosition();
     });
   }
@@ -315,7 +316,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
               data: (hexes) {
                 return MapWidget(
                   key: _mapWidgetKey,
-                  styleUri: config.mapOutdoorStyleUri,
+                  styleUri: config.mapStyleUri,
                   cameraOptions: _initialCameraOptions(),
                   onMapCreated: (mapboxMap) async {
                     _mapboxMap = mapboxMap;
@@ -707,7 +708,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
     final position = _currentPosition;
     if (position == null) {
-      return CameraOptions();
+      return CameraOptions(
+        center: Point(
+          coordinates: Position(
+            MapDisplayConfig.defaultCenterLng,
+            MapDisplayConfig.defaultCenterLat,
+          ),
+        ),
+        zoom: ref.read(appConfigProvider).mapDefaultZoom,
+      );
     }
     return CameraOptions(
       center: Point(
@@ -717,7 +726,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
-  void _scheduleViewportSync({Duration delay = const Duration(milliseconds: 350)}) {
+  void _scheduleViewportSync({Duration delay = MapDisplayConfig.viewportSyncDebounce}) {
     _viewportSyncDebounce?.cancel();
     _viewportSyncDebounce = Timer(delay, () {
       unawaited(_syncVisibleHexesFromViewport());
@@ -726,7 +735,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
   void _retryViewportSync() {
     if (mounted && _styleReady) {
-      _scheduleViewportSync(delay: const Duration(milliseconds: 200));
+      _scheduleViewportSync(delay: MapDisplayConfig.viewportSyncRetryDelay);
     }
   }
 
@@ -747,7 +756,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final oldestRequest = _pendingH3Indexes.values.reduce(
       (oldest, requestedAt) => requestedAt.isBefore(oldest) ? requestedAt : oldest,
     );
-    final remaining = const Duration(seconds: 3) - DateTime.now().difference(oldestRequest);
+    final remaining = MapDisplayConfig.pendingHexRetryTimeout - DateTime.now().difference(oldestRequest);
     _pendingHexRetryTimer = Timer(
       remaining.isNegative ? Duration.zero : remaining,
       () => _scheduleViewportSync(delay: Duration.zero),
@@ -771,7 +780,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
     try {
       final zoom = await map.getCameraState().then((s) => s.zoom);
-      if (zoom <= 11) {
+      if (zoom <= MapDisplayConfig.zoomedOutThreshold) {
         if (!_isZoomedOut && mounted) {
           setState(() {
             _isZoomedOut = true;
@@ -811,14 +820,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
           .toList(growable: false);
       final polygonIndexes = _h3.polyfill(
         coordinates: viewportPolygon,
-        resolution: 9,
+        resolution: MapDisplayConfig.h3Resolution,
       );
       final viewportIndexes = <BigInt>{
         ...polygonIndexes,
-        ...viewportPolygon.map((point) => _h3.geoToH3(point, 9)),
+        ...viewportPolygon.map((point) => _h3.geoToH3(point, MapDisplayConfig.h3Resolution)),
       };
       final visibleIndexes = viewportIndexes
-          .expand((index) => _h3.kRing(index, 2))
+          .expand((index) => _h3.kRing(index, MapDisplayConfig.viewportExpandKRing))
           .map((index) => index.toRadixString(16))
           .toSet();
 
@@ -1088,7 +1097,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
   BigInt _parseH3(String h3Index) => BigInt.parse(h3Index, radix: 16);
 
   String _toH3IndexString(double lat, double lon) {
-    final h3Index = _h3.geoToH3(GeoCoord(lat: lat, lon: lon), 9);
+    final h3Index = _h3.geoToH3(GeoCoord(lat: lat, lon: lon), MapDisplayConfig.h3Resolution);
     return h3Index.toRadixString(16);
   }
 

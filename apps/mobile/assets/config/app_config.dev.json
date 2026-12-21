@@ -3,7 +3,7 @@
   "websocketUrl": "wss://terrango.onrender.com",
   "mapDefaultZoom": 14.0,
   "mapboxAccessToken": "",
-  "mapDarkStyleUri": "mapbox://styles/mapbox/dark-v11",
+  "mapStyleUri": "mapbox://styles/mapbox/outdoors-v12",
   "admobBannerAndroidUnitId": "ca-app-pub-3940256099942544/6300978111",
   "admobBannerIosUnitId": "ca-app-pub-3940256099942544/2934735716",
   "apiBearerToken": ""
