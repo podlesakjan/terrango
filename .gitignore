@@ -1,2 +1,7 @@
 /apps/server/dist/
 /apps/server/node_modules/
+
+# Environment variables
+.env
+.env.*
+!.env.example

@@ -134,6 +134,10 @@ final visibleHexesProvider = StreamProvider<List<HexTile>>((ref) {
 
 final nicknameProvider = StateProvider<String>((ref) => '');
 
+final registrationTokenProvider = FutureProvider<String?>((ref) async {
+  return ref.watch(localIdentityStoreProvider).getRegistrationToken();
+});
+
 final onboardingCompletedProvider =
     StateNotifierProvider<PersistedBoolNotifier, bool>((ref) {
       return PersistedBoolNotifier(

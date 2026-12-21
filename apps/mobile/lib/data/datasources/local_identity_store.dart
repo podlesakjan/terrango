@@ -12,6 +12,15 @@ class LocalIdentityStore {
 
   final FlutterSecureStorage _storage;
 
+  Future<String?> getRegistrationToken() async {
+    try {
+      final token = (await _storage.read(key: _registrationTokenKey) ?? '').trim();
+      return token.isNotEmpty ? token : null;
+    } on PlatformException catch (_) {
+      return null;
+    }
+  }
+
   Future<String> loadOrCreateRegistrationToken({required String nickname}) async {
     String existing = '';
     try {

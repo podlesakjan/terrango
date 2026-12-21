@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -32,6 +33,8 @@ class ProfileScreen extends ConsumerWidget {
             final stats = profile['stats'] as Map<String, dynamic>? ?? const <String, dynamic>{};
             final email = (profile['email'] as String?) ?? '-';
             final currentNickname = (profile['nickname'] as String?) ?? nickname;
+            final registrationTokenAsync = ref.watch(registrationTokenProvider);
+            final registrationToken = registrationTokenAsync.valueOrNull ?? '-';
 
             return ListView(
               padding: const EdgeInsets.all(16),
@@ -54,6 +57,32 @@ class ProfileScreen extends ConsumerWidget {
                     title: const Text('Linked account'),
                     subtitle: Text(email),
                     trailing: const Icon(Icons.verified_user_outlined),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Card(
+                  child: ListTile(
+                    title: const Text('Registration Token'),
+                    subtitle: Text(
+                      registrationToken,
+                      style: const TextStyle(fontFamily: 'monospace'),
+                    ),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.copy),
+                      tooltip: 'Copy Token',
+                      onPressed: registrationToken == '-'
+                          ? null
+                          : () {
+                              Clipboard.setData(ClipboardData(text: registrationToken));
+                              ScaffoldMessenger.of(context)
+                                ..hideCurrentSnackBar()
+                                ..showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Registration token copied to clipboard.'),
+                                  ),
+                                );
+                            },
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),
