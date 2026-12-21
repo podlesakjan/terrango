@@ -34,7 +34,7 @@ export class ApiService {
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      throw new Error(err.message ?? 'Registrace / přihlášení selhalo');
+      throw new Error(err.message ?? 'Registration / sign-in failed');
     }
     const data = await res.json();
     this.setToken(data.token);
@@ -45,7 +45,7 @@ export class ApiService {
     const res = await fetch(`${API_BASE}/hex/${h3Index}`, {
       headers: this.getHeaders(),
     });
-    if (!res.ok) throw new Error('Nepodařilo se načíst detail hexu');
+    if (!res.ok) throw new Error('Failed to load hex detail');
     return res.json();
   }
 
@@ -53,7 +53,7 @@ export class ApiService {
     const res = await fetch(`${API_BASE}/territory/list`, {
       headers: this.getHeaders(),
     });
-    if (!res.ok) throw new Error('Nepodařilo se načíst teritoria');
+    if (!res.ok) throw new Error('Failed to load territories');
     return res.json();
   }
 
@@ -61,7 +61,7 @@ export class ApiService {
     const res = await fetch(`${API_BASE}/barracks`, {
       headers: this.getHeaders(),
     });
-    if (!res.ok) throw new Error('Nepodařilo se načíst kasárna');
+    if (!res.ok) throw new Error('Failed to load barracks');
     return res.json();
   }
 
@@ -71,7 +71,7 @@ export class ApiService {
       headers: this.getHeaders(),
       body: JSON.stringify({ h3Index }),
     });
-    if (!res.ok) throw new Error('Nepodařilo se změnit centrum');
+    if (!res.ok) throw new Error('Failed to update center hex');
     return res.json();
   }
 
@@ -81,7 +81,7 @@ export class ApiService {
       headers: this.getHeaders(),
       body: JSON.stringify({ name }),
     });
-    if (!res.ok) throw new Error('Nepodařilo se přejmenovat teritorium');
+    if (!res.ok) throw new Error('Failed to rename territory');
     return res.json();
   }
 }

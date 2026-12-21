@@ -21,7 +21,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onSuccess }) => {
       const res = await ApiService.register(nickname.trim(), idToken.trim());
       onSuccess(res.token, nickname.trim());
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Chyba přihlášení');
+      setError(err instanceof Error ? err.message : 'Sign-in failed');
     } finally {
       setLoading(false);
     }
@@ -32,7 +32,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onSuccess }) => {
       <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl">
         <div className="text-center mb-6">
           <h2 className="text-2xl font-black tracking-wider text-sky-400 uppercase">Terrango</h2>
-          <p className="text-sm text-slate-400 mt-1">Strategické operační velitelství</p>
+          <p className="text-sm text-slate-400 mt-1">Strategic Operations Command</p>
         </div>
 
         {error && (
@@ -44,14 +44,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onSuccess }) => {
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-semibold uppercase text-slate-400 mb-1">
-              Přezdívka velitele
+              Commander Nickname
             </label>
             <input
               type="text"
               required
               value={nickname}
               onChange={(e) => setNickname(e.target.value)}
-              placeholder="např. GeneralJan"
+              placeholder="e.g. GeneralJan"
               className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-white placeholder-slate-600 focus:outline-none focus:border-sky-500 text-sm"
             />
           </div>
@@ -73,7 +73,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onSuccess }) => {
             disabled={loading}
             className="w-full bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 text-white font-semibold py-2.5 rounded-lg transition text-sm shadow-lg shadow-sky-600/20"
           >
-            {loading ? 'Povolování přístupu...' : 'Vstoupit do centrály'}
+            {loading ? 'Authorizing access...' : 'Enter Command Center'}
           </button>
         </form>
       </div>

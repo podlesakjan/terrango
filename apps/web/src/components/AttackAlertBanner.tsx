@@ -26,10 +26,10 @@ export const AttackAlertBanner: React.FC<AttackAlertBannerProps> = ({
             <ShieldAlert className="w-6 h-6 text-red-400 shrink-0" />
             <div>
               <div className="text-xs font-bold uppercase tracking-wider text-red-400">
-                Útok na vaše území!
+                Territory under attack!
               </div>
               <div className="text-sm font-semibold">
-                Nepřítel <span className="text-white font-bold">{alert.attackerName}</span> útočí na{' '}
+                Enemy <span className="text-white font-bold">{alert.attackerName}</span> is attacking{' '}
                 <span className="text-white font-bold">{alert.territoryName}</span>
               </div>
             </div>
@@ -40,7 +40,7 @@ export const AttackAlertBanner: React.FC<AttackAlertBannerProps> = ({
               onClick={() => onFocusHex(alert.defendingH3Index)}
               className="bg-red-800 hover:bg-red-700 text-white text-xs px-2.5 py-1.5 rounded flex items-center gap-1 font-semibold"
             >
-              <Crosshair className="w-3.5 h-3.5" /> Přejít
+              <Crosshair className="w-3.5 h-3.5" /> Locate
             </button>
             <button
               onClick={() => onDismiss(idx)}

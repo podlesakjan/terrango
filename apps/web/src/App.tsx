@@ -94,21 +94,21 @@ export function App() {
           </div>
           <div>
             <h1 className="text-sm font-black uppercase tracking-wider text-white">Terrango</h1>
-            <p className="text-[10px] text-slate-400 font-mono">Strategická centrála velení</p>
+            <p className="text-[10px] text-slate-400 font-mono">Strategic Command Center</p>
           </div>
         </div>
 
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-2 text-xs text-slate-400 bg-slate-800/80 px-3 py-1.5 rounded-lg border border-slate-700">
             <MapPin className="w-3.5 h-3.5 text-sky-400" />
-            <span>Sledováno: {subscribedIndexes.length} sektorů</span>
+            <span>Monitored: {subscribedIndexes.length} sectors</span>
           </div>
 
           <button
             onClick={handleLogout}
             className="text-xs text-slate-400 hover:text-white px-2 py-1 rounded border border-transparent hover:border-slate-700 transition"
           >
-            Odhlásit
+            Sign out
           </button>
         </div>
       </header>
