@@ -10,4 +10,12 @@ abstract class MapRepository {
   void applyMapGridUpdate(Map<String, dynamic> payload);
 
   void applyHexDetailUpdate(Map<String, dynamic> payload);
+
+  void markHexOccupied({
+    required String h3Index,
+    required String ownerName,
+    String? territoryName,
+    bool isCenter = false,
+    bool hasGarrison = true,
+  });
 }

@@ -41,6 +41,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
   MapboxMap? _mapboxMap;
   StreamSubscription<geolocator.Position>? _positionSubscription;
+  StreamSubscription<Map<String, dynamic>>? _socketEventsSubscription;
   geolocator.Position? _currentPosition;
   String? _currentH3Index;
   bool _styleReady = false;
@@ -57,6 +58,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
   bool _viewportSyncInProgress = false;
   bool _viewportSyncPending = false;
   Timer? _locationHeartbeatTimer;
+  Timer? _hexSourceRefreshDebounceTimer;
   bool _hexSourceRefreshInProgress = false;
   List<HexTile>? _pendingHexSourceHexes;
   bool? _appliedWakeLockEnabled;
@@ -70,17 +72,37 @@ class _MapScreenState extends ConsumerState<MapScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _listenToSocketEvents();
     _startLocationTracking();
     _initBannerAd();
+  }
+
+  void _listenToSocketEvents() {
+    final controller = ref.read(gameSocketEventControllerProvider);
+    _socketEventsSubscription = controller.events.listen((event) {
+      final name = event['event'] as String?;
+      if (name == 'connection_established') {
+        _onSocketConnectionRestored();
+      }
+    });
+  }
+
+  void _onSocketConnectionRestored() {
+    if (!mounted) {
+      return;
+    }
+    _loadedH3Indexes.clear();
+    _pendingH3Indexes.clear();
+    _scheduleViewportSync(delay: Duration.zero);
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       ref.read(gameSocketEventControllerProvider).resumeSession();
+      _onSocketConnectionRestored();
       _sendLocationUpdateFromCurrentPosition();
       _ensureLocationHeartbeat();
-      _scheduleViewportSync();
       return;
     }
 
@@ -96,9 +118,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _positionSubscription?.cancel();
+    _socketEventsSubscription?.cancel();
     _viewportSyncDebounce?.cancel();
     _pendingHexRetryTimer?.cancel();
     _locationHeartbeatTimer?.cancel();
+    _hexSourceRefreshDebounceTimer?.cancel();
     ref.read(gameSocketEventControllerProvider).disconnect();
     _bannerAd?.dispose();
     super.dispose();
@@ -559,14 +583,19 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   void _queueHexSourceRefresh([List<HexTile>? hexes]) {
-    _pendingHexSourceHexes =
-        hexes ?? ref.read(visibleHexesProvider).value;
-    if (_pendingHexSourceHexes == null || _hexSourceRefreshInProgress) {
+    _pendingHexSourceHexes = hexes ?? ref.read(visibleHexesProvider).value;
+    if (_pendingHexSourceHexes == null) {
       return;
     }
 
-    _hexSourceRefreshInProgress = true;
-    unawaited(_flushHexSourceRefreshes());
+    _hexSourceRefreshDebounceTimer?.cancel();
+    _hexSourceRefreshDebounceTimer = Timer(MapDisplayConfig.hexSourceRefreshDebounce, () {
+      if (!mounted || _hexSourceRefreshInProgress) {
+        return;
+      }
+      _hexSourceRefreshInProgress = true;
+      unawaited(_flushHexSourceRefreshes());
+    });
   }
 
   Future<void> _flushHexSourceRefreshes() async {
@@ -951,6 +980,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
             h3Index: hex.h3Index,
             name: territoryName,
           );
+      final nickname = ref.read(nicknameProvider);
+      ref.read(mapRepositoryProvider).markHexOccupied(
+            h3Index: hex.h3Index,
+            ownerName: nickname.isNotEmpty ? nickname : 'You',
+            territoryName: territoryName,
+            isCenter: true,
+            hasGarrison: true,
+          );
       _showInfo('Home territory established.');
       if (!mounted) {
         return;
@@ -985,6 +1022,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
             longitude: _currentPosition!.longitude,
             garrisonComposition: composition,
             territoryName: territoryName,
+          );
+      final nickname = ref.read(nicknameProvider);
+      ref.read(mapRepositoryProvider).markHexOccupied(
+            h3Index: hex.h3Index,
+            ownerName: nickname.isNotEmpty ? nickname : 'You',
+            territoryName: territoryName,
+            isCenter: false,
+            hasGarrison: composition.isNotEmpty,
           );
       _showInfo('Territory occupation request was sent.');
       if (!mounted) {
@@ -1404,8 +1449,8 @@ class _HexContextSheetState extends ConsumerState<_HexContextSheet> {
         error: (error, _) => Padding(
           padding: const EdgeInsets.symmetric(vertical: 16),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
               Text('Failed to load hex details: $error'),
               const SizedBox(height: 12),

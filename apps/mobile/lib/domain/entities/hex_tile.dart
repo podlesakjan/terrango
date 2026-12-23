@@ -43,7 +43,10 @@ class HexTile {
     );
   }
 
-  factory HexTile.fromGridPayload(Map<String, dynamic> payload) {
+  factory HexTile.fromGridPayload(
+    Map<String, dynamic> payload, {
+    String? currentNickname,
+  }) {
     final h3Index = (payload['h3Index'] as String?)?.trim() ?? '';
     final ownerName = _cleanString(payload['ownerName']);
     final color = _cleanString(payload['color']);
@@ -51,7 +54,11 @@ class HexTile {
     final isCenter = payload['isCenter'] == true;
     return HexTile(
       h3Index: h3Index,
-      state: _stateFromGrid(ownerName: ownerName, color: color),
+      state: _stateFromGrid(
+        ownerName: ownerName,
+        color: color,
+        currentNickname: currentNickname,
+      ),
       ownerName: ownerName,
       hasGarrison: hasGarrison,
       isCenter: isCenter,
@@ -76,19 +83,31 @@ class HexTile {
     );
   }
 
-  static HexState _stateFromGrid({required String? ownerName, required String? color}) {
+  static HexState _stateFromGrid({
+    required String? ownerName,
+    required String? color,
+    String? currentNickname,
+  }) {
+    if (ownerName == null || ownerName.isEmpty) {
+      return HexState.free;
+    }
+
+    if (currentNickname != null &&
+        currentNickname.isNotEmpty &&
+        ownerName.toLowerCase() == currentNickname.toLowerCase()) {
+      return HexState.owned;
+    }
+
     if (color != null) {
       final normalized = color.toLowerCase();
-      if (normalized == '#2196f3' || normalized == '#1976d2' || normalized == 'blue') {
+      if (normalized == '#2196f3' ||
+          normalized == '#1976d2' ||
+          normalized == 'blue') {
         return HexState.owned;
       }
       if (normalized == '#e53935' || normalized == 'red') {
         return HexState.enemy;
       }
-    }
-
-    if (ownerName == null || ownerName.isEmpty) {
-      return HexState.free;
     }
 
     return HexState.enemy;

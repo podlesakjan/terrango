@@ -41,53 +41,7 @@ final authSessionProvider =
       return AuthSessionNotifier(ref.watch(authSessionStoreProvider));
     });
 
-final mapRepositoryProvider = Provider<MapRepository>((ref) {
-  final repository = MapRepositoryImpl();
-  ref.onDispose(repository.dispose);
-  return repository;
-});
-
-final mapRepositorySyncProvider = Provider<void>((ref) {
-  final repo = ref.watch(mapRepositoryProvider) as MapRepositoryImpl;
-
-  void applyChanges(SessionSyncState? previous, SessionSyncState state) {
-    final mapSnapshot = state.mapSnapshot;
-    if (mapSnapshot != null && previous?.mapSnapshot != mapSnapshot) {
-      repo.applyMapSnapshot(mapSnapshot);
-    }
-
-    final mapGridUpdate = state.mapGridUpdate;
-    if (mapGridUpdate != null && previous?.mapGridUpdate != mapGridUpdate) {
-      repo.applyMapGridUpdate(mapGridUpdate);
-    }
-
-    final hexDetail = state.hexDetailUpdate;
-    if (hexDetail != null && previous?.hexDetailUpdate != hexDetail) {
-      repo.applyHexDetailUpdate(hexDetail);
-    }
-
-    final territoryUpdate = state.territoryUpdate;
-    if (territoryUpdate != null && previous?.territoryUpdate != territoryUpdate) {
-      final home = territoryUpdate['home'];
-      if (home is Map<String, dynamic>) {
-        repo.applyMapGridUpdate({
-          'hexagons': [
-            {
-              'h3Index': home['centerH3Index'],
-              'ownerName': home['name'],
-              'color': '#2196F3',
-              'hasGarrison': true,
-              'isCenter': true,
-            },
-          ],
-        });
-      }
-    }
-  }
-
-  applyChanges(null, ref.read(sessionSyncProvider));
-  ref.listen<SessionSyncState>(sessionSyncProvider, applyChanges);
-});
+final nicknameProvider = StateProvider<String>((ref) => '');
 
 final gameApiDataSourceProvider = Provider<GameApiDataSource>((ref) {
   final config = ref.watch(appConfigProvider);
@@ -116,6 +70,16 @@ final gameSocketEventControllerProvider =
       return controller;
     });
 
+final mapRepositoryProvider = Provider<MapRepository>((ref) {
+  final controller = ref.watch(gameSocketEventControllerProvider);
+  final repository = MapRepositoryImpl(
+    controller: controller,
+    getCurrentNickname: () => ref.read(nicknameProvider),
+  );
+  ref.onDispose(repository.dispose);
+  return repository;
+});
+
 final sessionSyncProvider =
     StateNotifierProvider<SessionSyncNotifier, SessionSyncState>((ref) {
       return SessionSyncNotifier(ref.watch(gameSocketEventControllerProvider));
@@ -127,12 +91,9 @@ final getVisibleHexesUseCaseProvider = Provider<GetVisibleHexesUseCase>((ref) {
 });
 
 final visibleHexesProvider = StreamProvider<List<HexTile>>((ref) {
-  ref.watch(mapRepositorySyncProvider);
   final repository = ref.watch(mapRepositoryProvider);
   return repository.watchVisibleHexes();
 });
-
-final nicknameProvider = StateProvider<String>((ref) => '');
 
 final registrationTokenProvider = FutureProvider<String?>((ref) async {
   return ref.watch(localIdentityStoreProvider).getRegistrationToken();
@@ -337,7 +298,7 @@ class BattleLogsNotifier
   }) : super(const AsyncValue.loading()) {
     _socketSubscription = controller.events.listen((event) {
       final name = event['event'] as String?;
-      if (name == 'battle_result' || name == 'scout_result') {
+      if (name == 'battle_result') {
         unawaited(refresh());
       }
     });
@@ -394,16 +355,8 @@ class ProfileNotifier extends StateNotifier<AsyncValue<Map<String, dynamic>>> {
 class GameSocketEventController {
   GameSocketEventController(this.socket) {
     _socketSubscription = socket.stream.listen(_handleRawMessage);
-    socket.onConnected(() {
-      _connected = true;
-      _emitResumeSession();
-      _emitSnapshotRequest();
-    });
-    socket.onReconnected(() {
-      _connected = true;
-      _emitResumeSession();
-      _emitSnapshotRequest();
-    });
+    socket.onConnected(_onConnectionEstablished);
+    socket.onReconnected(_onConnectionEstablished);
     socket.onDisconnected((_) {
       _connected = false;
     });
@@ -432,6 +385,24 @@ class GameSocketEventController {
 
     _visibleH3Indexes.addAll(newIndexes);
     _emitMapSubscribe(newIndexes);
+  }
+
+  void resubscribeAllVisibleHexes() {
+    if (_visibleH3Indexes.isNotEmpty && _connected) {
+      _emitMapSubscribe(_visibleH3Indexes);
+    }
+  }
+
+  void _onConnectionEstablished() {
+    _connected = true;
+    _emitResumeSession();
+    if (_visibleH3Indexes.isNotEmpty) {
+      _emitMapSubscribe(_visibleH3Indexes);
+    }
+    _eventsController.add({
+      'event': 'connection_established',
+      'data': <String, dynamic>{},
+    });
   }
 
   void resumeSession() {
@@ -538,11 +509,15 @@ class GameSocketEventController {
   }
 
   void _emitMapSubscribe([Iterable<String>? visibleH3Indexes]) {
-    if (_visibleH3Indexes.isEmpty || !_connected) {
+    if (!_connected) {
+      return;
+    }
+    final target = (visibleH3Indexes ?? _visibleH3Indexes).toList(growable: false);
+    if (target.isEmpty) {
       return;
     }
     socket.emit('map_subscribe', {
-      'visibleH3Indexes': (visibleH3Indexes ?? _visibleH3Indexes).toList(growable: false),
+      'visibleH3Indexes': target,
     });
   }
 
@@ -598,49 +573,68 @@ class SessionSyncState {
 
 class SessionSyncNotifier extends StateNotifier<SessionSyncState> {
   SessionSyncNotifier(this.controller) : super(const SessionSyncState()) {
-    _subscription = controller.events.listen(_onEvent);
+    _socketSubscription = controller.events.listen(_handleSocketEvent);
   }
 
   final GameSocketEventController controller;
-  StreamSubscription<Map<String, dynamic>>? _subscription;
+  StreamSubscription<dynamic>? _socketSubscription;
 
-  void _onEvent(Map<String, dynamic> envelope) {
-    final event = envelope['event'] as String?;
-    final data = envelope['data'] as Map<String, dynamic>?;
-
-    if (data == null) {
+  void _handleSocketEvent(Map<String, dynamic> raw) {
+    final eventName = raw['event'] as String?;
+    final data = raw['data'];
+    if (eventName == null || data is! Map<String, dynamic>) {
       return;
     }
 
-    final now = DateTime.now().toUtc();
-    switch (event) {
+    switch (eventName) {
       case 'map_snapshot':
-        state = state.copyWith(mapSnapshot: data, lastProcessedAt: now);
+        state = state.copyWith(
+          mapSnapshot: data,
+          lastProcessedAt: DateTime.now(),
+        );
         break;
       case 'map_grid_update':
-        state = state.copyWith(mapGridUpdate: data, lastProcessedAt: now);
+        state = state.copyWith(
+          mapGridUpdate: data,
+          lastProcessedAt: DateTime.now(),
+        );
         break;
       case 'hex_detail_update':
-        state = state.copyWith(hexDetailUpdate: data, lastProcessedAt: now);
+        state = state.copyWith(
+          hexDetailUpdate: data,
+          lastProcessedAt: DateTime.now(),
+        );
         break;
       case 'army_update':
-        state = state.copyWith(armyUpdate: data, lastProcessedAt: now);
+        state = state.copyWith(
+          armyUpdate: data,
+          lastProcessedAt: DateTime.now(),
+        );
         break;
       case 'territory_update':
-        state = state.copyWith(territoryUpdate: data, lastProcessedAt: now);
+        state = state.copyWith(
+          territoryUpdate: data,
+          lastProcessedAt: DateTime.now(),
+        );
         break;
       case 'scout_result':
-        state = state.copyWith(scoutResult: data, lastProcessedAt: now);
+        state = state.copyWith(
+          scoutResult: data,
+          lastProcessedAt: DateTime.now(),
+        );
         break;
       case 'battle_result':
-        state = state.copyWith(battleResult: data, lastProcessedAt: now);
+        state = state.copyWith(
+          battleResult: data,
+          lastProcessedAt: DateTime.now(),
+        );
         break;
     }
   }
 
   @override
   void dispose() {
-    _subscription?.cancel();
+    _socketSubscription?.cancel();
     super.dispose();
   }
 }
