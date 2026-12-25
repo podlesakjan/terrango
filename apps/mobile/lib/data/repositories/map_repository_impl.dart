@@ -39,6 +39,20 @@ class MapRepositoryImpl implements MapRepository {
         case 'hex_detail_update':
           applyHexDetailUpdate(data);
           break;
+        case 'battle_result':
+          if (data['result'] == 'VICTORY') {
+            final h3Index = data['h3Index'] as String?;
+            if (h3Index != null && h3Index.isNotEmpty) {
+              final nickname = _getCurrentNickname?.call();
+              markHexOccupied(
+                h3Index: h3Index,
+                ownerName: nickname != null && nickname.isNotEmpty ? nickname : 'You',
+                isCenter: false,
+                hasGarrison: true,
+              );
+            }
+          }
+          break;
         case 'territory_update':
           final home = data['home'];
           if (home is Map<String, dynamic>) {

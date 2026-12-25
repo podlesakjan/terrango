@@ -318,8 +318,23 @@ class _MapScreenState extends ConsumerState<MapScreen>
       if (previous?.scoutResult != next.scoutResult) {
         _showInfo(_describeScoutResult(next.scoutResult));
       }
-      if (previous?.battleResult != next.battleResult) {
-        _showInfo(_describeBattleResult(next.battleResult));
+      if (previous?.battleResult != next.battleResult && next.battleResult != null) {
+        final battleData = next.battleResult!;
+        _showInfo(_describeBattleResult(battleData));
+        if (battleData['result'] == 'VICTORY') {
+          final targetH3 = battleData['h3Index'] as String?;
+          if (targetH3 != null && targetH3.isNotEmpty) {
+            final currentNickname = ref.read(nicknameProvider);
+            ref.read(mapRepositoryProvider).markHexOccupied(
+                  h3Index: targetH3,
+                  ownerName: currentNickname.isNotEmpty ? currentNickname : 'You',
+                  isCenter: false,
+                  hasGarrison: true,
+                );
+            unawaited(ref.read(territoryListProvider.notifier).refresh());
+            unawaited(ref.read(armyOverviewProvider.notifier).refreshFromBarracks());
+          }
+        }
       }
     });
 
@@ -599,32 +614,26 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   Future<void> _flushHexSourceRefreshes() async {
-    while (mounted) {
-      final hexes = _pendingHexSourceHexes;
+    while (_pendingHexSourceHexes != null) {
+      final hexes = _pendingHexSourceHexes!;
       _pendingHexSourceHexes = null;
-      if (hexes == null) {
+      final map = _mapboxMap;
+      if (map == null || !_styleReady) {
         break;
       }
 
       try {
-        await _refreshHexSource(hexes);
+        final source = await map.style.getSource(_hexSourceId);
+        if (source is GeoJsonSource) {
+          await source.updateGeoJSON(jsonEncode(_buildHexFeatureCollection(hexes)));
+        } else {
+          await _ensureGameLayers();
+        }
       } catch (_) {
-        // A style reload can briefly remove the source; the next update retries.
+        await _ensureGameLayers();
       }
     }
     _hexSourceRefreshInProgress = false;
-  }
-
-  Future<void> _refreshHexSource(List<HexTile> hexes) async {
-    final map = _mapboxMap;
-    if (map == null || !_styleReady) {
-      return;
-    }
-
-    final source = await map.style.getSource(_hexSourceId);
-    if (source is GeoJsonSource) {
-      await source.updateGeoJSON(jsonEncode(_buildHexFeatureCollection(hexes)));
-    }
   }
 
   Map<String, dynamic> _buildHexFeatureCollection(List<HexTile> hexes) {
@@ -633,14 +642,12 @@ class _MapScreenState extends ConsumerState<MapScreen>
     for (final hex in hexes) {
       final h3Index = _parseH3(hex.h3Index);
       final boundary = _h3.h3ToGeoBoundary(h3Index);
-      if (boundary.isEmpty) {
-        continue;
-      }
-
       final ring = boundary
           .map((coord) => [coord.lon, coord.lat])
           .toList(growable: true);
-      ring.add([boundary.first.lon, boundary.first.lat]);
+      if (ring.isNotEmpty) {
+        ring.add(ring.first);
+      }
 
       features.add({
         'type': 'Feature',
@@ -919,34 +926,29 @@ class _MapScreenState extends ConsumerState<MapScreen>
   void _openHexContextSheet(
     BuildContext context,
     HexTile hex,
-    List<HexTile> allHexes,
+    List<HexTile> visibleHexes,
   ) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF131A24),
-      builder: (context) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-          child: _HexContextSheet(
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        return SafeArea(
+          child: _HexBottomSheet(
             hex: hex,
+            visibleHexes: visibleHexes,
             currentH3Index: _currentH3Index,
-            onEstablishPressed: (territoryName) => _establishTerritory(
-              hex,
-              territoryName,
-            ),
-            onOccupyPressed: (composition, territoryName) => _occupyHex(
-              hex,
-              composition,
-              territoryName,
-            ),
-            onSetCenterChanged: (value) => _setCenter(hex, value),
-            onDeployPressed: (composition) => _sendGarrisonModify(
+            onEstablishPressed: (territoryName) =>
+                _establishTerritory(hex, territoryName),
+            onOccupyPressed: (composition, territoryName) =>
+                _occupyHex(hex, composition, territoryName),
+            onSetCenterPressed: (value) => _setCenter(hex, value),
+            onDeployGarrisonPressed: (composition) => _sendGarrisonModify(
               hex: hex,
               action: 'DEPLOY',
               composition: composition,
             ),
-            onWithdrawPressed: (composition) => _sendGarrisonModify(
+            onWithdrawGarrisonPressed: (composition) => _sendGarrisonModify(
               hex: hex,
               action: 'WITHDRAW',
               composition: composition,
@@ -1248,14 +1250,17 @@ class _InitialLocationError extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.location_off_outlined, size: 48),
+            const Icon(Icons.location_off, size: 48, color: Colors.amber),
             const SizedBox(height: 16),
-            Text(message, textAlign: TextAlign.center),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyLarge,
+            ),
             const SizedBox(height: 16),
-            FilledButton.icon(
+            ElevatedButton(
               onPressed: onRetry,
-              icon: const Icon(Icons.refresh),
-              label: const Text('Retry'),
+              child: const Text('Retry'),
             ),
           ],
         ),
@@ -1277,39 +1282,91 @@ class _StatusBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hexes = hexesAsync.value ?? const <HexTile>[];
-    final occupied = hexes.where((h) => h.state == HexState.owned).length;
-    final army = armyOverviewAsync.valueOrNull;
-    final warriorCount = army?.warriorCount ?? 0;
-    final supportCount = army?.supportCount ?? 0;
+    final hexCount = hexesAsync.when(
+      data: (hexes) => hexes.where((hex) => hex.state == HexState.owned).length,
+      loading: () => 0,
+      error: (_, __) => 0,
+    );
+
+    final reserveCount = armyOverviewAsync.when(
+      data: (overview) => overview.reserveCount,
+      loading: () => 0,
+      error: (_, __) => 0,
+    );
 
     return SafeArea(
-      bottom: false,
       child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: const Color(0xAA0B0F16),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    nickname,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Row(
+          children: [
+            InkWell(
+              onTap: () => context.push(AppRoute.profile),
+              borderRadius: BorderRadius.circular(16),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xE6121824),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: const Color(0x332196F3)),
                 ),
-                Text('HEX $occupied'),
-                const SizedBox(width: 12),
-                Text('⚔ $warriorCount / 📡 $supportCount'),
-              ],
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.person, size: 16, color: Colors.blueAccent),
+                    const SizedBox(width: 6),
+                    Text(
+                      nickname,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ),
+            const Spacer(),
+            InkWell(
+              onTap: () => context.push(AppRoute.battleLogs),
+              borderRadius: BorderRadius.circular(16),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xE6121824),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: const Color(0x332196F3)),
+                ),
+                child: const Icon(Icons.receipt_long, size: 16, color: Colors.white70),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xE6121824),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0x332196F3)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.shield, size: 16, color: Colors.blueAccent),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Hexes: $hexCount',
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                  const SizedBox(width: 12),
+                  const Icon(Icons.group, size: 16, color: Colors.greenAccent),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Power: $reserveCount',
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1317,32 +1374,42 @@ class _StatusBar extends StatelessWidget {
 }
 
 class _QuickActionButton extends StatelessWidget {
-  const _QuickActionButton({required this.label, this.onPressed});
+  const _QuickActionButton({required this.label, required this.onPressed});
 
   final String label;
-  final VoidCallback? onPressed;
+  final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    return OutlinedButton(onPressed: onPressed, child: Text(label));
+    return ElevatedButton(
+      onPressed: onPressed,
+      style: ElevatedButton.styleFrom(
+        backgroundColor: const Color(0xE6121824),
+        foregroundColor: Colors.white,
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: Color(0x332196F3)),
+        ),
+      ),
+      child: Text(
+        label,
+        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+      ),
+    );
   }
 }
 
-typedef _EstablishTerritoryCallback = Future<void> Function(String territoryName);
-typedef _OccupyHexCallback = Future<void> Function(
-  List<Map<String, dynamic>> composition,
-  String? territoryName,
-);
-
-class _HexContextSheet extends ConsumerStatefulWidget {
-  const _HexContextSheet({
+class _HexBottomSheet extends ConsumerStatefulWidget {
+  const _HexBottomSheet({
     required this.hex,
+    required this.visibleHexes,
     required this.currentH3Index,
     required this.onEstablishPressed,
     required this.onOccupyPressed,
-    required this.onSetCenterChanged,
-    required this.onDeployPressed,
-    required this.onWithdrawPressed,
+    required this.onSetCenterPressed,
+    required this.onDeployGarrisonPressed,
+    required this.onWithdrawGarrisonPressed,
     required this.onSendReinforcementPressed,
     required this.onSendReinforcementBurnPressed,
     required this.onSendReinforcementLossyPressed,
@@ -1351,533 +1418,252 @@ class _HexContextSheet extends ConsumerStatefulWidget {
   });
 
   final HexTile hex;
+  final List<HexTile> visibleHexes;
   final String? currentH3Index;
-  final _EstablishTerritoryCallback onEstablishPressed;
-  final _OccupyHexCallback onOccupyPressed;
-  final ValueChanged<bool> onSetCenterChanged;
-  final void Function(List<Map<String, dynamic>> composition) onDeployPressed;
-  final void Function(List<Map<String, dynamic>> composition) onWithdrawPressed;
-  final void Function(List<Map<String, dynamic>> composition)
-  onSendReinforcementPressed;
-  final void Function(List<Map<String, dynamic>> composition)
-  onSendReinforcementBurnPressed;
-  final void Function(List<Map<String, dynamic>> composition)
-  onSendReinforcementLossyPressed;
+  final ValueChanged<String> onEstablishPressed;
+  final void Function(List<Map<String, dynamic>> composition, String? territoryName)
+      onOccupyPressed;
+  final ValueChanged<bool> onSetCenterPressed;
+  final ValueChanged<List<Map<String, dynamic>>> onDeployGarrisonPressed;
+  final ValueChanged<List<Map<String, dynamic>>> onWithdrawGarrisonPressed;
+  final ValueChanged<List<Map<String, dynamic>>> onSendReinforcementPressed;
+  final ValueChanged<List<Map<String, dynamic>>> onSendReinforcementBurnPressed;
+  final ValueChanged<List<Map<String, dynamic>>> onSendReinforcementLossyPressed;
   final VoidCallback onScoutPressed;
-  final void Function(List<Map<String, dynamic>> composition) onAttackPressed;
+  final ValueChanged<List<Map<String, dynamic>>> onAttackPressed;
 
   @override
-  ConsumerState<_HexContextSheet> createState() => _HexContextSheetState();
+  ConsumerState<_HexBottomSheet> createState() => _HexBottomSheetState();
 }
 
-class _HexContextSheetState extends ConsumerState<_HexContextSheet> {
+class _HexBottomSheetState extends ConsumerState<_HexBottomSheet> {
   final TextEditingController _territoryNameController = TextEditingController();
-  AsyncValue<Map<String, dynamic>> _detail = const AsyncValue.loading();
-  StreamSubscription<Map<String, dynamic>>? _eventSubscription;
+  final Map<String, int> _selectedUnits = <String, int>{};
+  Map<String, dynamic>? _hexDetail;
+  bool _isLoadingDetail = true;
 
   @override
   void initState() {
     super.initState();
-    _territoryNameController.text = widget.hex.state == HexState.free
-        ? 'New Outpost'
-        : widget.hex.territoryName ?? '';
-    unawaited(_refreshDetail());
-    _eventSubscription = ref
-        .read(gameSocketEventControllerProvider)
-        .events
-        .listen(_handleSocketEvent);
+    _fetchDetail();
   }
 
   @override
   void dispose() {
-    _eventSubscription?.cancel();
     _territoryNameController.dispose();
     super.dispose();
   }
 
-  bool get _isStandingInHex => widget.currentH3Index == widget.hex.h3Index;
-
-  Future<void> _refreshDetail() async {
+  Future<void> _fetchDetail() async {
     try {
       final detail = await ref
           .read(gameApiDataSourceProvider)
           .getHexDetail(widget.hex.h3Index);
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _detail = AsyncValue.data(detail);
-      });
-    } catch (error, stackTrace) {
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _detail = AsyncValue.error(error, stackTrace);
-      });
-    }
-  }
-
-  void _handleSocketEvent(Map<String, dynamic> eventEnvelope) {
-    final eventName = eventEnvelope['event'] as String?;
-    final payload = eventEnvelope['data'];
-
-    if (eventName == 'hex_detail_update' && payload is Map<String, dynamic>) {
-      if (payload['h3Index'] == widget.hex.h3Index && mounted) {
+      if (mounted) {
         setState(() {
-          _detail = AsyncValue.data(payload);
+          _hexDetail = detail;
+          _isLoadingDetail = false;
         });
       }
-      return;
-    }
-
-    if (eventName == 'army_update' || eventName == 'territory_update') {
-      unawaited(_refreshDetail());
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _isLoadingDetail = false;
+        });
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      top: false,
-      child: _detail.when(
-        data: _buildDetailContent,
-        loading: () => const Padding(
-          padding: EdgeInsets.symmetric(vertical: 48),
-          child: Center(child: CircularProgressIndicator()),
-        ),
-        error: (error, _) => Padding(
-          padding: const EdgeInsets.symmetric(vertical: 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
+    final armyOverview = ref.watch(armyOverviewProvider).valueOrNull;
+    final reserves = armyOverview?.reserves ?? const [];
+    final isStandingOnHex = widget.currentH3Index == widget.hex.h3Index;
+
+    return Container(
+      decoration: const BoxDecoration(
+        color: Color(0xF2121824),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        border: Border(top: BorderSide(color: Color(0x332196F3))),
+      ),
+      padding: EdgeInsets.only(
+        left: 16,
+        right: 16,
+        top: 16,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 16,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
             children: [
-              Text('Failed to load hex details: $error'),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: _refreshDetail,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Retry'),
+              Icon(
+                widget.hex.state == HexState.owned
+                    ? Icons.shield
+                    : widget.hex.state == HexState.enemy
+                        ? Icons.warning
+                        : Icons.check_box_outline_blank,
+                color: widget.hex.state == HexState.owned
+                    ? Colors.blueAccent
+                    : widget.hex.state == HexState.enemy
+                        ? Colors.redAccent
+                        : Colors.white70,
               ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.hex.h3Index,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                      ),
+                    ),
+                    Text(
+                      widget.hex.state == HexState.owned
+                          ? 'Owned by you'
+                          : widget.hex.state == HexState.enemy
+                              ? 'Occupied by ${widget.hex.ownerName ?? "Enemy"}'
+                              : 'Free Hexagon',
+                      style: TextStyle(
+                        color: widget.hex.state == HexState.enemy
+                            ? Colors.redAccent
+                            : Colors.white70,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (isStandingOnHex)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.green.withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.greenAccent),
+                  ),
+                  child: const Text(
+                    'You are here',
+                    style: TextStyle(color: Colors.greenAccent, fontSize: 11),
+                  ),
+                ),
             ],
           ),
-        ),
+          const SizedBox(height: 12),
+          if (_isLoadingDetail)
+            const Center(child: CircularProgressIndicator())
+          else ...[
+            if (widget.hex.state == HexState.free) ...[
+              TextField(
+                controller: _territoryNameController,
+                decoration: const InputDecoration(
+                  labelText: 'Territory Name (optional)',
+                  border: OutlineInputBorder(),
+                ),
+                style: const TextStyle(color: Colors.white),
+              ),
+              const SizedBox(height: 8),
+              ElevatedButton(
+                onPressed: isStandingOnHex
+                    ? () {
+                        final comp = _buildSelectedComposition();
+                        widget.onOccupyPressed(
+                          comp,
+                          _territoryNameController.text.trim().isEmpty
+                              ? null
+                              : _territoryNameController.text.trim(),
+                        );
+                      }
+                    : null,
+                child: const Text('Occupy Hexagon'),
+              ),
+            ] else if (widget.hex.state == HexState.enemy) ...[
+              ElevatedButton(
+                onPressed: isStandingOnHex
+                    ? () {
+                        final comp = _buildSelectedComposition();
+                        widget.onAttackPressed(comp);
+                        Navigator.of(context).pop();
+                      }
+                    : null,
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+                child: const Text('Attack!'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton(
+                onPressed: isStandingOnHex ? widget.onScoutPressed : null,
+                child: const Text('Scout (1 Support unit)'),
+              ),
+            ] else if (widget.hex.state == HexState.owned) ...[
+              ElevatedButton(
+                onPressed: isStandingOnHex
+                    ? () {
+                        final comp = _buildSelectedComposition();
+                        widget.onDeployGarrisonPressed(comp);
+                      }
+                    : null,
+                child: const Text('Deploy Garrison'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton(
+                onPressed: isStandingOnHex
+                    ? () {
+                        final comp = _buildSelectedComposition();
+                        widget.onWithdrawGarrisonPressed(comp);
+                      }
+                    : null,
+                child: const Text('Withdraw Garrison'),
+              ),
+            ],
+            if (reserves.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              const Text(
+                'Select Units from Reserves:',
+                style: TextStyle(color: Colors.white70, fontSize: 12),
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                children: reserves.map((b) {
+                  final key = b.type;
+                  final count = _selectedUnits[key] ?? 0;
+                  return FilterChip(
+                    label: Text('${b.type} ($count/${b.count})'),
+                    selected: count > 0,
+                    onSelected: (selected) {
+                      setState(() {
+                        if (selected) {
+                          _selectedUnits[key] = b.count;
+                        } else {
+                          _selectedUnits.remove(key);
+                        }
+                      });
+                    },
+                  );
+                }).toList(),
+              ),
+            ],
+          ],
+        ],
       ),
     );
   }
 
-  Widget _buildDetailContent(Map<String, dynamic> detail) {
-    final state = (detail['state'] as String? ?? '').toUpperCase();
-    final army = ref.watch(armyOverviewProvider).valueOrNull;
-    final reserveBuckets = army?.reserves ?? const <SoldierBucketSummary>[];
-    final territoryData = ref.watch(territoryListProvider).valueOrNull;
-    final hasHomeTerritory = territoryData != null && territoryData['home'] != null;
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(_sheetTitle(state), style: Theme.of(context).textTheme.titleLarge),
-        const SizedBox(height: 6),
-        Text(widget.hex.h3Index, style: Theme.of(context).textTheme.bodySmall),
-        const SizedBox(height: 16),
-        if (state == 'FREE') _buildFreeContent(detail, reserveBuckets, hasHomeTerritory),
-        if (state == 'OWNED') _buildOwnedContent(detail, reserveBuckets),
-        if (state == 'ENEMY') _buildEnemyContent(detail, reserveBuckets),
-      ],
-    );
-  }
-
-  Widget _buildFreeContent(
-    Map<String, dynamic> detail,
-    List<SoldierBucketSummary> reserveBuckets,
-    bool hasHomeTerritory,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          hasHomeTerritory
-              ? 'This hex is free and can be occupied from your reserves.'
-              : 'This is your first claimed hex. Establish your Home Territory here.',
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _territoryNameController,
-          decoration: InputDecoration(
-            labelText: hasHomeTerritory ? 'New territory name (optional)' : 'Home territory name',
-          ),
-        ),
-        const SizedBox(height: 12),
-        if (!hasHomeTerritory)
-          FilledButton.icon(
-            onPressed: () => widget.onEstablishPressed(
-              _territoryNameController.text.trim().isEmpty
-                  ? 'Home Territory'
-                  : _territoryNameController.text.trim(),
-            ),
-            icon: const Icon(Icons.home_filled),
-            label: const Text('Establish Home Territory'),
-          )
-        else
-          _BucketActionList(
-            title: 'Reserve composition',
-            emptyMessage: 'No reserve units available. Open Recruitment first.',
-            buckets: reserveBuckets,
-            actions: [
-              _BucketAction(
-                label: 'Occupy territory',
-                onPressed: (bucket) async {
-                  final count = await _promptCount(bucket, 'Occupy territory');
-                  if (count == null) {
-                    return;
-                  }
-                  await widget.onOccupyPressed(
-                    [_payloadFromBucket(bucket, count)],
-                    _territoryNameController.text.trim().isEmpty
-                        ? null
-                        : _territoryNameController.text.trim(),
-                  );
-                },
-              ),
-            ],
-          ),
-      ],
-    );
-  }
-
-  Widget _buildOwnedContent(
-    Map<String, dynamic> detail,
-    List<SoldierBucketSummary> reserveBuckets,
-  ) {
-    final territory = detail['territory'] as Map<String, dynamic>? ?? const <String, dynamic>{};
-    final territoryType = (territory['type'] as String? ?? '').toUpperCase();
-    final garrison = detail['garrison'] as Map<String, dynamic>? ?? const <String, dynamic>{};
-    final garrisonBuckets = _bucketsFromDynamicList(garrison['composition']);
-    final defenseActive = _isDefenseActive(ref.watch(sessionSyncProvider));
-    final canChangeCenter = territoryType == 'HOME' || detail['isCenter'] == true;
-    final bonus = (detail['backgroundBonusPercent'] as num?)?.toInt() ?? 0;
-    final garrisonSoldiers = (garrison['soldierCount'] as num?)?.toInt() ?? 0;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('Territory name: ${(territory['name'] as String?) ?? 'Unknown territory'}'),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            const Icon(Icons.workspace_premium_outlined, size: 18),
-            const SizedBox(width: 8),
-            const Expanded(child: Text('Set as Center 👑')),
-            Switch(
-              value: detail['isCenter'] == true,
-              onChanged: canChangeCenter ? widget.onSetCenterChanged : null,
-            ),
-          ],
-        ),
-        if (!canChangeCenter)
-          const Padding(
-            padding: EdgeInsets.only(bottom: 8),
-            child: Text('Only hexes inside the Home Territory can be assigned as the center.'),
-          ),
-        Text('Garrison: $garrisonSoldiers soldiers'),
-        const SizedBox(height: 4),
-        Text('Background Bonus: +$bonus% defense bonus (from neighboring owned hexes)'),
-        const SizedBox(height: 12),
-        _BucketActionList(
-          title: 'Current garrison',
-          emptyMessage: 'No soldiers are currently deployed on this hex.',
-          buckets: garrisonBuckets,
-          actions: [
-            _BucketAction(
-              label: 'Withdraw to reserves',
-              onPressed: (bucket) async {
-                final count = await _promptCount(bucket, 'Withdraw to reserves');
-                if (count == null) {
-                  return;
-                }
-                widget.onWithdrawPressed([_payloadFromBucket(bucket, count)]);
-              },
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        _BucketActionList(
-          title: 'Reserve composition',
-          emptyMessage: 'No reserve units available.',
-          buckets: reserveBuckets,
-          actions: [
-            _BucketAction(
-              label: 'Reinforce garrison',
-              onPressed: (bucket) async {
-                final count = await _promptCount(bucket, 'Reinforce garrison');
-                if (count == null) {
-                  return;
-                }
-                widget.onDeployPressed([_payloadFromBucket(bucket, count)]);
-              },
-            ),
-            if (territoryType == 'HOME')
-              _BucketAction(
-                label: 'Send instantly',
-                enabled: defenseActive,
-                onPressed: (bucket) async {
-                  final count = await _promptCount(bucket, 'Send instant reinforcements');
-                  if (count == null) {
-                    return;
-                  }
-                  widget.onSendReinforcementPressed([_payloadFromBucket(bucket, count)]);
-                },
-              )
-            else ...[
-              _BucketAction(
-                label: 'Burn 1 Support (0% loss)',
-                enabled: defenseActive,
-                onPressed: (bucket) async {
-                  final count = await _promptCount(bucket, 'Send reinforced outpost support');
-                  if (count == null) {
-                    return;
-                  }
-                  widget.onSendReinforcementBurnPressed([_payloadFromBucket(bucket, count)]);
-                },
-              ),
-              _BucketAction(
-                label: 'Send with 20% tax',
-                enabled: defenseActive,
-                onPressed: (bucket) async {
-                  final count = await _promptCount(bucket, 'Send reinforcements (20% loss)');
-                  if (count == null) {
-                    return;
-                  }
-                  widget.onSendReinforcementLossyPressed([_payloadFromBucket(bucket, count)]);
-                },
-              ),
-            ],
-          ],
-        ),
-        if (!defenseActive)
-          const Padding(
-            padding: EdgeInsets.only(top: 8),
-            child: Text(
-              'Remote reinforcements become available only while this hex is under active attack.',
-            ),
-          ),
-      ],
-    );
-  }
-
-  Widget _buildEnemyContent(
-    Map<String, dynamic> detail,
-    List<SoldierBucketSummary> reserveBuckets,
-  ) {
-    final canScout = detail['canScout'] == true;
-    final canAttack = detail['canAttack'] == true;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('Owner: ${(detail['ownerName'] as String?) ?? 'Unknown'}'),
-        const SizedBox(height: 8),
-        Text('Fog of war: ${(detail['fogOfWar'] as String?) ?? '??? soldiers'}'),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            FilledButton.tonal(
-              onPressed: canScout ? widget.onScoutPressed : null,
-              child: const Text('Scout (costs 1 Support)'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        if (!canScout)
-          const Text('Scouting costs 1 Support unit in reserves and requires you to stand in this hex.'),
-        if (!_isStandingInHex)
-          const Padding(
-            padding: EdgeInsets.only(top: 4),
-            child: Text('To attack, you must physically stand in this hex.'),
-          ),
-        const SizedBox(height: 12),
-        _BucketActionList(
-          title: 'Reserve composition',
-          emptyMessage: 'No reserve units available for an attack.',
-          buckets: reserveBuckets,
-          actions: [
-            _BucketAction(
-              label: 'ATTACK!',
-              enabled: canAttack,
-              onPressed: (bucket) async {
-                final count = await _promptCount(bucket, 'Launch attack');
-                if (count == null) {
-                  return;
-                }
-                widget.onAttackPressed([_payloadFromBucket(bucket, count)]);
-              },
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  String _sheetTitle(String state) {
-    return switch (state) {
-      'FREE' => 'Free hex',
-      'OWNED' => 'Your hex',
-      'ENEMY' => 'Enemy hex',
-      _ => 'Hex details',
-    };
-  }
-
-  List<SoldierBucketSummary> _bucketsFromDynamicList(dynamic raw) {
-    return (raw as List<dynamic>? ?? const <dynamic>[])
-        .whereType<Map<String, dynamic>>()
-        .map(SoldierBucketSummary.fromServer)
-        .where((bucket) => bucket.count > 0)
-        .toList(growable: false);
-  }
-
-  Map<String, dynamic> _payloadFromBucket(SoldierBucketSummary bucket, int count) {
-    final safeCount = count.clamp(1, bucket.count);
-    return {
-      'type': bucket.type,
-      'count': safeCount,
-    };
-  }
-
-  Future<int?> _promptCount(SoldierBucketSummary bucket, String title) async {
-    final controller = TextEditingController(text: '1');
-    final result = await showDialog<int>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          title: Text(title),
-          content: TextField(
-            controller: controller,
-            keyboardType: TextInputType.number,
-            decoration: InputDecoration(
-              labelText: 'Count (max ${bucket.count})',
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final parsed = int.tryParse(controller.text.trim());
-                if (parsed == null || parsed <= 0) {
-                  Navigator.of(dialogContext).pop();
-                  return;
-                }
-                Navigator.of(dialogContext).pop(parsed.clamp(1, bucket.count));
-              },
-              child: const Text('Confirm'),
-            ),
-          ],
-        );
-      },
-    );
-    controller.dispose();
-    return result;
-  }
-
-  bool _isDefenseActive(SessionSyncState sync) {
-    final hexDetail = sync.hexDetailUpdate;
-    if (hexDetail != null) {
-      final sameHex = hexDetail['h3Index'] == widget.hex.h3Index;
-      final attackFlags = [
-        hexDetail['isUnderAttack'],
-        hexDetail['underAttack'],
-        hexDetail['battleActive'],
-        hexDetail['pendingBattle'],
-      ];
-      if (sameHex && attackFlags.any((flag) => flag == true)) {
-        return true;
+  List<Map<String, dynamic>> _buildSelectedComposition() {
+    final comp = <Map<String, dynamic>>[];
+    for (final entry in _selectedUnits.entries) {
+      if (entry.value > 0) {
+        comp.add({
+          'type': entry.key,
+          'count': entry.value,
+        });
       }
     }
-
-    final battleResult = sync.battleResult;
-    if (battleResult != null && battleResult['h3Index'] == widget.hex.h3Index) {
-      return battleResult['result'] == 'VICTORY' || battleResult['result'] == 'DEFEAT';
-    }
-
-    return false;
+    return comp;
   }
-}
-
-class _BucketActionList extends StatelessWidget {
-  const _BucketActionList({
-    required this.title,
-    required this.emptyMessage,
-    required this.buckets,
-    required this.actions,
-  });
-
-  final String title;
-  final String emptyMessage;
-  final List<SoldierBucketSummary> buckets;
-  final List<_BucketAction> actions;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(title, style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 8),
-        if (buckets.isEmpty)
-          Text(emptyMessage)
-        else
-          ...buckets.map(
-            (bucket) => Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(_bucketLabel(bucket), style: Theme.of(context).textTheme.titleSmall),
-                      const SizedBox(height: 4),
-                      Text('${bucket.count} soldiers available'),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final action in actions)
-                            FilledButton.tonal(
-                              onPressed: action.enabled
-                                  ? () => action.onPressed(bucket)
-                                  : null,
-                              child: Text(action.label),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-
-  static String _bucketLabel(SoldierBucketSummary bucket) {
-    return bucket.type == 'WARRIOR' ? 'Warrior' : 'Support';
-  }
-}
-
-class _BucketAction {
-  const _BucketAction({
-    required this.label,
-    required this.onPressed,
-    this.enabled = true,
-  });
-
-  final String label;
-  final bool enabled;
-  final Future<void> Function(SoldierBucketSummary bucket) onPressed;
 }
