@@ -18,4 +18,5 @@ abstract class MapDisplayConfig {
   static const Duration viewportSyncRetryDelay = Duration(milliseconds: 200);
   static const Duration pendingHexRetryTimeout = Duration(seconds: 3);
   static const Duration locationHeartbeatInterval = Duration(seconds: 12);
+  static const Duration hexSourceRefreshDebounce = Duration(milliseconds: 60);
 }

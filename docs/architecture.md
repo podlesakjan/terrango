@@ -20,9 +20,9 @@ This document defines the technology stack, workload distribution between client
 *   **Runtime & Framework:** Node.js / TypeScript + **NestJS** – robust modular architecture with excellent built-in support for WebSockets (`@nestjs/websockets`).
 *   **Real-time Network Layer:** Socket.io integrated into NestJS – ensures a persistent, bidirectional connection, multiplexing, and room management (rooms for specific map regions).
 *   **Spatial Mathematics:** `h3-js` (Node.js bindings) – validation of hexagon neighborhoods and background bonus calculations on the server side.
-*   **Persistent Storage:** **PostgreSQL + PostGIS** – relational database for secure storage of user accounts, grid ownership, and the history of unique Bluetooth IDs. NOTE: individual soldier rows are no longer stored as a first-class table for live gameplay. Instead the server stores aggregated army compositions:
-    - Per-player reserves are stored in a new `player_armies` table as a JSONB `reservesComposition` (buckets grouped by type/rarity/skill with counts and totalBs).
-    - Per-hex garrisons are stored in `hexes.garrisonComposition` (JSONB) as an array of buckets { type, rarity, skill, count, totalBs }.
+*   **Persistent Storage:** **PostgreSQL + PostGIS** – relational database for secure storage of user accounts, grid ownership, and the history of unique Bluetooth IDs. The server stores aggregated army compositions:
+    - Per-player reserves are stored in the `player_armies` table as a JSONB `reservesComposition` (buckets grouped by unit type: `WARRIOR` / `SUPPORT` with unit count).
+    - Per-hex garrisons are stored in `hexes.garrisonComposition` (JSONB) as an array of buckets `{ type, count }`.
 *   **In-Memory Cache & Distribution:** **Redis** – lightning-fast management of online player positions and distribution of map state changes across server instances using Redis Pub/Sub.
 
 ### External Infrastructure
@@ -36,14 +36,14 @@ To achieve maximum game smoothness, save mobile phone battery, and minimize data
 
 ### What the Client (Flutter) Calculates and Processes:
 1.  **Geometry Rendering:** The server sends only clean text H3 indices (e.g., `"891f1a1c62fffff"`) to the application. Using `h3_flutter`, Flutter locally calculates the exact latitudes and longitudes of all 6 vertices of the hexagon and publishes them into Mapbox runtime `GeoJSON` sources rendered through `fill` and `line` style layers above the native Mapbox base map.
-2.  **Local Recruitment Calculation:** When the BLE radar captures the MAC address / UUID of a device and the signal strength (RSSI), the client itself locally performs a SHA-256 hash to determine the class, eventual specific skill (Scout, Jammer, Decoy), and base Combat Strength (BS) according to the signal strength. The resulting generated soldier is sent to the server for approval.
-3.  **Bonus Calculation for UI:** When expanding an owned hexagon in the Context Panel (Screen 2), the client locally queries the H3 library for the indices of the 6 neighboring hexagons and compares them with the list of its owned fields. It immediately prints the background bonus (**+100%** per neighbor) onto the UI without burdening the server with a query.
+2.  **Local Recruitment Calculation:** When the BLE radar captures the MAC address / UUID of a device, the client locally calculates a deterministic hash (even/odd) to classify the unit as either `Warrior` or `Support`. The captured Bluetooth ID is sent to the server for uniqueness verification and persistent recruitment.
+3.  **Bonus Calculation for UI:** When expanding an owned hexagon in the Context Panel (Screen 2), the client locally queries the H3 library for the indices of the 6 neighboring hexagons and compares them with the list of its owned fields. It immediately prints the background bonus (**+100%** defense per owned neighbor) onto the UI without burdening the server with a query.
 
 ### What the Server (NestJS) Strictly Calculates and Verifies:
-1.  **Validation of BLE ID Uniqueness (Anti-Cheat):** The server holds a historical index of all Bluetooth IDs that a given player has ever scanned. When the client sends a recruitment result, the server verifies whether the player is abusing this ID for a second time. If the ID is unique, the server writes the soldier into the PostgreSQL database. This ensures that when logging in on a different phone, the player has their army completely available.
-2.  **Authoritative Combat Simulation:** The combat calculation takes place exclusively on the server. The server takes the attacker's data, requests the defender's actual garrison from the database, applies the spatial neighborhood bonus (which it verifies itself in PostGIS/H3), and evaluates the result. This protects the game against phone memory modification.
+1.  **Validation of BLE ID Uniqueness (Anti-Cheat):** The server holds a historical index of all Bluetooth IDs that a given player has ever scanned. When the client sends a recruitment request, the server verifies whether the player is scanning this ID for the first time. If the ID is unique, the server aggregates the new soldier into the player's reserves.
+2.  **Authoritative Combat Simulation:** The combat calculation takes place exclusively on the server based on unit count. The server takes the attacker's soldier count, requests the defender's actual garrison count from the database, applies the spatial neighborhood bonus (+100% defense per adjacent owned hexagon, verified in PostGIS/H3), and evaluates the battle.
 3.  **Verification of Physical GPS Presence:** During any offensive or scouting action, the server compares the player's declared GPS coordinates (which passed the `isMocked` check on the client) with the actual boundaries of the target H3 hexagon. If the player is not physically standing in the hexagon, the server rejects the action.
-4.  **Logistics & Territory Cluster Management:** The server monitors the integrity of the Home Base. If a hexagon designated as the **Center 👑** is captured, the server uses a graph algorithm (Breadth-First Search over H3 indices) to recalculate the connectivity of the territory and transforms the cut-off polygons into Outposts. It also processes the deduction of the **40%** penalty or the deletion of a Support unit during remote reinforcement transfers.
+4.  **Logistics & Territory Cluster Management:** The server monitors the integrity of the Home Base. If a hexagon designated as the **Center 👑** is captured, the server uses a graph algorithm (Breadth-First Search over H3 indices) to recalculate the connectivity of the territory and transforms the cut-off polygons into Outposts. It also processes Outpost reinforcement logistics (applying 20% transit losses or consuming 1 Support unit for 0% losses).
 
 ---
 
@@ -97,7 +97,7 @@ Used for asynchronous operations, account management, viewing history, and stati
           "latitude": 50.0755,
           "longitude": 14.4378,
           "garrisonComposition": [
-            { "type": "WARRIOR", "rarity": "STANDARD", "skill": null, "count": 3, "totalBs": 600 }
+            { "type": "WARRIOR", "count": 3 }
           ],
           "territoryName": "Cabin Outpost"
         }
@@ -112,7 +112,7 @@ Used for asynchronous operations, account management, viewing history, and stati
         ```
 
 *   **`GET /api/v1/hex/:h3Index`**
-    *   **Description:** Loads the full authoritative data for the Tactical Map Context Panel after the player taps a hexagon. For an owned hexagon, the response includes the territory name, exact garrison composition, and the current reserve snapshot needed to choose aggregated composition buckets for `DEPLOY` / `WITHDRAW` actions.
+    *   **Description:** Loads the full authoritative data for the Tactical Map Context Panel after the player taps a hexagon. For an owned hexagon, the response includes territory information, exact garrison composition (Warriors and Supports), and the current reserve snapshot needed for `DEPLOY` / `WITHDRAW` actions.
     *   **Response (200) - Owned Hexagon Example:**
         ```json
         {
@@ -127,15 +127,14 @@ Used for asynchronous operations, account management, viewing history, and stati
           "backgroundBonusPercent": 200,
           "garrison": {
             "soldierCount": 6,
-            "totalBs": 830,
             "composition": [
-              { "type": "WARRIOR", "rarity": "PROTOTYPE", "skill": null, "count": 1, "totalBs": 250 },
-              { "type": "WARRIOR", "rarity": "ADVANCED", "skill": null, "count": 1, "totalBs": 180 },
-              { "type": "SUPPORT", "rarity": "STANDARD", "skill": "JAMMER", "count": 1, "totalBs": 50 }
+              { "type": "WARRIOR", "count": 5 },
+              { "type": "SUPPORT", "count": 1 }
             ]
           },
           "reserve": [
-            { "type": "SUPPORT", "rarity": "STANDARD", "skill": "SCOUT", "count": 1, "totalBs": 50 }
+            { "type": "WARRIOR", "count": 10 },
+            { "type": "SUPPORT", "count": 2 }
           ]
         }
         ```
@@ -163,15 +162,14 @@ Used for asynchronous operations, account management, viewing history, and stati
         ```json
         {
           "reserves": [
-            { "type": "WARRIOR", "rarity": "PROTOTYPE", "skill": null, "count": 1, "totalBs": 250 },
-            { "type": "SUPPORT", "rarity": "STANDARD", "skill": "SCOUT", "count": 1, "totalBs": 50 }
+            { "type": "WARRIOR", "count": 25 },
+            { "type": "SUPPORT", "count": 5 }
           ],
           "patrols": [
             {
               "h3Index": "891f1a1c62fffff",
               "territoryName": "Domovská základna",
-              "soldierCount": 5,
-              "totalBs": 650
+              "soldierCount": 5
             }
           ]
         }
@@ -234,7 +232,7 @@ Used for asynchronous operations, account management, viewing history, and stati
             "type": "SCOUT",
             "h3Index": "891f1a1c62ffffb",
             "result": "SUCCESS",
-            "revealedBs": 450
+            "revealedCount": 12
           }
         ]
         ```
@@ -249,7 +247,7 @@ Used for asynchronous operations, account management, viewing history, and stati
           "email": "user@email.com",
           "stats": {
             "hexesClaimed": 42,
-            "biggestBattleBs": 1850,
+            "biggestBattleUnits": 185,
             "scannedDevices": 341
           }
         }
@@ -276,7 +274,7 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
 #### Direction: Client -> Server (Player Actions)
 
 *   **Event: `request_map_snapshot`**
-    *   **Usage:** Requests the complete state of all currently visible hexagons on the first connection. Reconnects use `resume_session` followed by `map_subscribe` for the cached indexes.
+    *   **Usage:** Requests the complete state of all currently visible hexagons on the first connection.
     *   **Payload:**
         ```json
         {
@@ -297,7 +295,7 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
         ```
 
 *   **Event: `map_subscribe`**
-    *   **Usage:** Requests only H3 indexes newly entering the map cache. The server adds them to the socket subscription and returns their state in `map_grid_update`; the client merges that update into its existing grid. On reconnect, the client resends its cached index set because the server-side socket subscription is new.
+    *   **Usage:** Requests H3 indexes newly entering the map cache.
     *   **Payload:**
         ```json
         {
@@ -306,7 +304,7 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
         ```
 
 *   **Event: `location_update`**
-    *   **Usage:** Periodic update of the player's location to highlight the current hexagon and validate the movement speed (Anti-Cheat).
+    *   **Usage:** Periodic update of the player's location to highlight the current hexagon and validate movement speed (Anti-Cheat).
     *   **Payload:**
         ```json
         {
@@ -318,49 +316,43 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
         ```
 
 *   **Event: `recruit_device`**
-    *   **Usage:** Sending one locally calculated unit from the BLE Radar (Screen 3) to the server for uniqueness validation and aggregation into the matching composition bucket.
+    *   **Usage:** Sending one captured Bluetooth ID from the BLE Radar (Screen 3) to the server for uniqueness validation and persistent recruitment.
     *   **Payload:**
         ```json
         {
-          "bluetoothId": "4A:5F:6E:7D:8C:9B",
-          "calculatedSoldier": {
-            "type": "WARRIOR",
-            "rarity": "PROTOTYPE",
-            "bs": 250,
-            "skill": null
-          }
+          "bluetoothId": "4A:5F:6E:7D:8C:9B"
         }
         ```
 
 *   **Event: `garrison_modify`**
-    *   **Usage:** Withdrawing soldiers from a hexagon back into reserves or deploying them to a garrison (within the context panel on an owned field). On success, the server emits refreshed `hex_detail_update` and `army_update` events to the acting player.
+    *   **Usage:** Deploying soldiers from reserves into a garrison or withdrawing them back to reserves on an owned hexagon.
     *   **Payload:**
         ```json
         {
           "h3Index": "891f1a1c62fffff",
           "action": "DEPLOY",
           "composition": [
-            { "type": "WARRIOR", "rarity": "STANDARD", "skill": null, "count": 2, "totalBs": 400 }
+            { "type": "WARRIOR", "count": 2 }
           ]
         }
         ```
 
 *   **Event: `send_reinforcements`**
-    *   **Usage:** Logistics and remote defense. Sending immediate reinforcements from reserves to any owned sector.
+    *   **Usage:** Remote defense. Sending immediate reinforcements from reserves to any owned sector.
     *   **Payload:**
         ```json
         {
           "targetH3Index": "891f1a1c62ffffb",
           "composition": [
-            { "type": "WARRIOR", "rarity": "STANDARD", "skill": null, "count": 3, "totalBs": 600 }
+            { "type": "WARRIOR", "count": 3 }
           ],
           "burnSupportCount": 1
         }
         ```
-        *(If it is an Outpost and `burnSupportCount` is `null`, the server automatically applies **40%** casualties (distributed by BS ratio) to the sent composition. If `burnSupportCount > 0`, that many SUPPORT units are removed from reserves instead and the full composition is moved.)*
+        *(If target is an Outpost and `burnSupportCount` is `null`, 20% transit losses are applied. If `burnSupportCount > 0`, that many Support units are removed from reserves instead and the soldiers arrive at 100% capacity.)*
 
 *   **Event: `scout_hex`**
-    *   **Usage:** Activating espionage on an enemy hexagon (requires physical presence). Server automatically consumes 1 SCOUT SUPPORT unit from reserves.
+    *   **Usage:** Activating espionage on an enemy hexagon (requires physical presence). Server consumes 1 Support unit from reserves.
     *   **Payload:**
         ```json
         {
@@ -369,13 +361,13 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
         ```
 
 *   **Event: `attack_hex`**
-    *   **Usage:** Initiating an attack on an occupied enemy hexagon (requires physical presence). The specified composition is immediately deducted from reserves.
+    *   **Usage:** Initiating an attack on an occupied enemy hexagon (requires physical presence). The specified composition is deducted from reserves.
     *   **Payload:**
         ```json
         {
           "targetH3Index": "891f1a1c62ffffa",
           "attackerComposition": [
-            { "type": "WARRIOR", "rarity": "STANDARD", "skill": null, "count": 4, "totalBs": 800 }
+            { "type": "WARRIOR", "count": 4 }
           ]
         }
         ```
@@ -385,7 +377,7 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
 #### Direction: Server -> Client (State Updates & Notifications)
 
 *   **Event: `map_grid_update`**
-    *   **Usage:** The server sends changed hexagons in subscribed areas (e.g., after a battle) and the state of hexagons newly requested through `map_subscribe`. This payload is always incremental: the client applies it with `applyMapGridUpdate` and must not clear its existing grid.
+    *   **Usage:** Incremental grid update for changed or newly requested hexagons.
     *   **Payload:**
         ```json
         {
@@ -402,7 +394,7 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
         ```
 
 *   **Event: `hex_detail_update`**
-    *   **Usage:** Sends the full authoritative state of a single hexagon for the currently opened Context Panel after deployment, withdrawal, occupation, or any server-side garrison change.
+    *   **Usage:** Sends the full authoritative state of a single hexagon for the currently opened Context Panel.
     *   **Payload (Owned Hexagon Example):**
         ```json
         {
@@ -417,27 +409,27 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
           "backgroundBonusPercent": 200,
           "garrison": {
             "soldierCount": 6,
-            "totalBs": 830,
             "composition": [
-              { "type": "WARRIOR", "rarity": "PROTOTYPE", "skill": null, "count": 1, "totalBs": 250 },
-              { "type": "WARRIOR", "rarity": "ADVANCED", "skill": null, "count": 1, "totalBs": 180 },
-              { "type": "SUPPORT", "rarity": "STANDARD", "skill": "JAMMER", "count": 1, "totalBs": 50 }
+              { "type": "WARRIOR", "count": 5 },
+              { "type": "SUPPORT", "count": 1 }
             ]
           },
           "reserve": [
-            { "type": "SUPPORT", "rarity": "STANDARD", "skill": "SCOUT", "count": 1, "totalBs": 50 }
+            { "type": "WARRIOR", "count": 10 },
+            { "type": "SUPPORT", "count": 2 }
           ]
         }
         ```
 
 *   **Event: `recruit_result`**
-    *   **Usage:** Response to a recruitment attempt. Updates the visualization feed on the BLE Radar.
+    *   **Usage:** Response to a recruitment attempt.
     *   **Payload (Success):**
         ```json
         {
           "status": "SUCCESS",
           "bluetoothId": "4A:5F:6E:7D:8C:9B",
-          "message": "Rekrutován Bojovník (Prototyp, 250 BS) ⚔️"
+          "soldierType": "WARRIOR",
+          "message": "Rekrutován 1 Válečník ⚔️"
         }
         ```
     *   **Payload (Duplicate):**
@@ -456,24 +448,23 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
         {
           "defendingH3Index": "891f1a1c62fffff",
           "territoryName": "Domovská základna",
-            "attackerName": "Ragnarok"
+          "attackerName": "Ragnarok"
         }
         ```
 
 *   **Event: `scout_result`**
-    *   **Usage:** Delivery of scouting results with respect to the defender's countermeasures.
+    *   **Usage:** Delivery of scouting results. If defender has 5 or more Support units in garrison, scouting is blocked (`"JAMMED"`). Otherwise returns total soldier count (`revealedCount`).
     *   **Payload:**
         ```json
         {
           "targetH3Index": "891f1a1c62ffffa",
           "status": "SUCCESS", 
-          "revealedBs": 1250 
+          "revealedCount": 12 
         }
         ```
-        *(Note: If the defender had a `Decoy` skill in their garrison, the `revealedBs` value is automatically increased to five times the actual strength by the server. If they had a `Jammer`, the status returns as `"JAMMED"` and `revealedBs` will be `0`).*
 
 *   **Event: `battle_result`**
-    *   **Usage:** Immediate display of the battle result and cleanup of the local army inside the phone.
+    *   **Usage:** Immediate display of battle outcome.
     *   **Payload:**
         ```json
         {
@@ -482,13 +473,13 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
           "result": "VICTORY",
           "myDeadCount": 2,
           "mySurvivors": [
-            { "type": "WARRIOR", "rarity": "PROTOTYPE", "skill": null, "count": 1, "totalBs": 210 }
+            { "type": "WARRIOR", "count": 3 }
           ]
         }
         ```
 
 *   **Event: `map_snapshot`**
-    *   **Usage:** Returns the complete initial state of requested hexagons after the first connection. The client may replace its grid with this payload. Subsequent viewport loads and resumed-session deltas use `map_grid_update` and are merged.
+    *   **Usage:** Initial full map grid response after connecting.
     *   **Payload:**
         ```json
         {
@@ -512,18 +503,19 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
         ```
 
 *   **Event: `army_update`**
-    *   **Usage:** Sent whenever the player's reserve or garrisons change due to recruitment, deployment, withdrawal, reinforcement or battle resolution.
+    *   **Usage:** Sent whenever the player's reserve or patrols change.
     *   **Payload:**
         ```json
         {
-          "reserveBs": 1420,
           "reserveCount": 12,
+          "warriorCount": 10,
+          "supportCount": 2,
           "patrolCount": 28
         }
         ```
 
 *   **Event: `territory_update`**
-    *   **Usage:** Sent whenever territory connectivity changes (Center moved, Outpost created, Home Territory split or merged).
+    *   **Usage:** Sent whenever territory connectivity changes.
     *   **Payload:**
         ```json
         {
