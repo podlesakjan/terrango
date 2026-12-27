@@ -496,6 +496,8 @@ class GameSocketEventController {
     }
     socket.emit('resume_session', {
       'lastSyncTimestamp': _lastSyncTimestamp.toIso8601String(),
+      if (_visibleH3Indexes.isNotEmpty)
+        'visibleH3Indexes': _visibleH3Indexes.toList(growable: false),
     });
   }
 

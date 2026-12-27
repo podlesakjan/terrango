@@ -6,6 +6,14 @@ export class RedisService implements OnModuleDestroy {
   private publisher: Redis | null = null;
   private subscriber: Redis | null = null;
   private unavailable = false;
+  private readonly patternCallbacks = new Map<
+    string,
+    Set<(channel: string, message: string) => void>
+  >();
+  private readonly channelCallbacks = new Map<
+    string,
+    Set<(channel: string, message: string) => void>
+  >();
 
   constructor(redisUrl?: string) {
     const url = redisUrl ?? process.env.REDIS_URL ?? null;
@@ -15,6 +23,32 @@ export class RedisService implements OnModuleDestroy {
 
     this.publisher = this.createClient(url);
     this.subscriber = this.createClient(url);
+
+    this.subscriber.on('pmessage', (pattern: string, channel: string, message: string) => {
+      const callbacks = this.patternCallbacks.get(pattern);
+      if (callbacks) {
+        for (const cb of callbacks) {
+          try {
+            cb(channel, message);
+          } catch (err) {
+            this.logger.error(`Error in Redis pmessage callback for pattern ${pattern}:`, err);
+          }
+        }
+      }
+    });
+
+    this.subscriber.on('message', (channel: string, message: string) => {
+      const callbacks = this.channelCallbacks.get(channel);
+      if (callbacks) {
+        for (const cb of callbacks) {
+          try {
+            cb(channel, message);
+          } catch (err) {
+            this.logger.error(`Error in Redis message callback for channel ${channel}:`, err);
+          }
+        }
+      }
+    });
   }
 
   get isEnabled(): boolean {
@@ -42,7 +76,7 @@ export class RedisService implements OnModuleDestroy {
     this.subscriber = null;
   }
 
-  async publish(channel: string, message: string) {
+  async publish(channel: string, message: string): Promise<boolean> {
     if (!this.publisher) return false;
     try {
       await this.publisher.publish(channel, message);
@@ -53,22 +87,35 @@ export class RedisService implements OnModuleDestroy {
     }
   }
 
+  async subscribe(
+    channel: string,
+    callback: (channel: string, message: string) => void,
+  ): Promise<boolean> {
+    if (!this.subscriber) return false;
+    try {
+      if (!this.channelCallbacks.has(channel)) {
+        this.channelCallbacks.set(channel, new Set());
+      }
+      this.channelCallbacks.get(channel)!.add(callback);
+      await this.subscriber.subscribe(channel);
+      return true;
+    } catch {
+      this.disable();
+      return false;
+    }
+  }
+
   async pSubscribe(
     pattern: string,
     callback: (channel: string, message: string) => void,
-  ) {
+  ): Promise<boolean> {
     if (!this.subscriber) return false;
     try {
-      await (this.subscriber as any).psubscribe(
-        pattern,
-        (_patternMatch: string, channel: string, message: string) => {
-          try {
-            callback(channel, message);
-          } catch {
-            // Do not crash the Redis listener due to a consumer error.
-          }
-        },
-      );
+      if (!this.patternCallbacks.has(pattern)) {
+        this.patternCallbacks.set(pattern, new Set());
+      }
+      this.patternCallbacks.get(pattern)!.add(callback);
+      await this.subscriber.psubscribe(pattern);
       return true;
     } catch {
       this.disable();
@@ -99,5 +146,3 @@ const redisProvider: Provider = {
   exports: [RedisService],
 })
 export class RedisModule {}
-
-

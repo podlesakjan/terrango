@@ -58,7 +58,7 @@ export class GameGateway
 
     // If Redis is configured, subscribe to cross-instance channels
     if (this.redisService?.isEnabled) {
-      void this.redisService.pSubscribe('map_hexes_changed', (_channel, message) => {
+      void this.redisService.subscribe('map_hexes_changed', (_channel, message) => {
         try {
           const parsed = JSON.parse(message) as { hexIndexes: string[] };
           this.broadcastMapGridUpdate(parsed.hexIndexes);
@@ -67,9 +67,8 @@ export class GameGateway
         }
       });
 
-      void this.redisService.pSubscribe('user_event:*', (channel, message) => {
+      void this.redisService.pSubscribe('user_event:*', (_channel, message) => {
         try {
-          // channel will be like user_event:<userId> or user_event:123
           const m = JSON.parse(message) as { event: string; payload: unknown; userId: string };
           this.emitToUser(m.userId, m.event, m.payload);
         } catch {
@@ -144,6 +143,12 @@ export class GameGateway
   ): void {
     try {
       const userId = this.getSocketUserId(client);
+      if (Array.isArray(body.visibleH3Indexes)) {
+        const visibleH3Indexes = this.gameService.normalizeVisibleH3Indexes(
+          body.visibleH3Indexes,
+        );
+        this.addVisibleHexes(client.id, userId, visibleH3Indexes);
+      }
       const visibleH3Indexes = Array.from(
         this.socketContexts.get(client.id)?.visibleH3Indexes ?? [],
       );
@@ -188,7 +193,12 @@ export class GameGateway
     @MessageBody() body: Record<string, unknown>,
   ) {
     try {
-      return this.gameService.updateLocation(this.getSocketUserId(client), body);
+      const userId = this.getSocketUserId(client);
+      const h3Index = typeof body.h3Index === 'string' ? body.h3Index.trim() : null;
+      if (h3Index) {
+        this.addVisibleHexes(client.id, userId, [h3Index]);
+      }
+      return this.gameService.updateLocation(userId, body);
     } catch (error) {
       throw this.toWsException(error);
     }
@@ -236,19 +246,29 @@ export class GameGateway
     @MessageBody() body: Record<string, unknown>,
   ) {
     try {
-      return this.gameService.scoutHex(this.getSocketUserId(client), body);
+      const userId = this.getSocketUserId(client);
+      const targetH3Index = typeof body.targetH3Index === 'string' ? body.targetH3Index.trim() : null;
+      if (targetH3Index) {
+        this.addVisibleHexes(client.id, userId, [targetH3Index]);
+      }
+      return this.gameService.scoutHex(userId, body);
     } catch (error) {
       throw this.toWsException(error);
     }
   }
 
   @SubscribeMessage('attack_hex')
-  handleAttackHex(
+  async handleAttackHex(
     @ConnectedSocket() client: Socket,
     @MessageBody() body: Record<string, unknown>,
   ) {
     try {
-      return this.gameService.startAttack(this.getSocketUserId(client), body);
+      const userId = this.getSocketUserId(client);
+      const targetH3Index = typeof body.targetH3Index === 'string' ? body.targetH3Index.trim() : null;
+      if (targetH3Index) {
+        this.addVisibleHexes(client.id, userId, [targetH3Index]);
+      }
+      return await this.gameService.startAttack(userId, body);
     } catch (error) {
       throw this.toWsException(error);
     }
