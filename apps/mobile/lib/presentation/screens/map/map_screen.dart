@@ -1439,6 +1439,7 @@ class _HexBottomSheet extends ConsumerStatefulWidget {
 class _HexBottomSheetState extends ConsumerState<_HexBottomSheet> {
   final TextEditingController _territoryNameController = TextEditingController();
   final Map<String, int> _selectedUnits = <String, int>{};
+  final Map<String, TextEditingController> _unitControllers = <String, TextEditingController>{};
   Map<String, dynamic>? _hexDetail;
   bool _isLoadingDetail = true;
 
@@ -1451,6 +1452,9 @@ class _HexBottomSheetState extends ConsumerState<_HexBottomSheet> {
   @override
   void dispose() {
     _territoryNameController.dispose();
+    for (final controller in _unitControllers.values) {
+      controller.dispose();
+    }
     super.dispose();
   }
 
@@ -1492,164 +1496,245 @@ class _HexBottomSheetState extends ConsumerState<_HexBottomSheet> {
         top: 16,
         bottom: MediaQuery.of(context).viewInsets.bottom + 16,
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(
-                widget.hex.state == HexState.owned
-                    ? Icons.shield
-                    : widget.hex.state == HexState.enemy
-                        ? Icons.warning
-                        : Icons.check_box_outline_blank,
-                color: widget.hex.state == HexState.owned
-                    ? Colors.blueAccent
-                    : widget.hex.state == HexState.enemy
-                        ? Colors.redAccent
-                        : Colors.white70,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      widget.hex.h3Index,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                      ),
-                    ),
-                    Text(
-                      widget.hex.state == HexState.owned
-                          ? 'Owned by you'
-                          : widget.hex.state == HexState.enemy
-                              ? 'Occupied by ${widget.hex.ownerName ?? "Enemy"}'
-                              : 'Free Hexagon',
-                      style: TextStyle(
-                        color: widget.hex.state == HexState.enemy
-                            ? Colors.redAccent
-                            : Colors.white70,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  widget.hex.state == HexState.owned
+                      ? Icons.shield
+                      : widget.hex.state == HexState.enemy
+                          ? Icons.warning
+                          : Icons.check_box_outline_blank,
+                  color: widget.hex.state == HexState.owned
+                      ? Colors.blueAccent
+                      : widget.hex.state == HexState.enemy
+                          ? Colors.redAccent
+                          : Colors.white70,
                 ),
-              ),
-              if (isStandingOnHex)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Colors.green.withOpacity(0.2),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.greenAccent),
-                  ),
-                  child: const Text(
-                    'You are here',
-                    style: TextStyle(color: Colors.greenAccent, fontSize: 11),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.hex.h3Index,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
+                      ),
+                      Text(
+                        widget.hex.state == HexState.owned
+                            ? 'Owned by you'
+                            : widget.hex.state == HexState.enemy
+                                ? 'Occupied by ${widget.hex.ownerName ?? "Enemy"}'
+                                : 'Free Hexagon',
+                        style: TextStyle(
+                          color: widget.hex.state == HexState.enemy
+                              ? Colors.redAccent
+                              : Colors.white70,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          if (_isLoadingDetail)
-            const Center(child: CircularProgressIndicator())
-          else ...[
-            if (widget.hex.state == HexState.free) ...[
-              TextField(
-                controller: _territoryNameController,
-                decoration: const InputDecoration(
-                  labelText: 'Territory Name (optional)',
-                  border: OutlineInputBorder(),
+                if (isStandingOnHex)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.green.withOpacity(0.2),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.greenAccent),
+                    ),
+                    child: const Text(
+                      'You are here',
+                      style: TextStyle(color: Colors.greenAccent, fontSize: 11),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (_isLoadingDetail)
+              const Center(child: CircularProgressIndicator())
+            else ...[
+              if (widget.hex.state == HexState.free) ...[
+                TextField(
+                  controller: _territoryNameController,
+                  decoration: const InputDecoration(
+                    labelText: 'Territory Name (optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                  style: const TextStyle(color: Colors.white),
                 ),
-                style: const TextStyle(color: Colors.white),
-              ),
-              const SizedBox(height: 8),
-              ElevatedButton(
-                onPressed: isStandingOnHex
-                    ? () {
-                        final comp = _buildSelectedComposition();
-                        widget.onOccupyPressed(
-                          comp,
-                          _territoryNameController.text.trim().isEmpty
-                              ? null
-                              : _territoryNameController.text.trim(),
-                        );
-                      }
-                    : null,
-                child: const Text('Occupy Hexagon'),
-              ),
-            ] else if (widget.hex.state == HexState.enemy) ...[
-              ElevatedButton(
-                onPressed: isStandingOnHex
-                    ? () {
-                        final comp = _buildSelectedComposition();
-                        widget.onAttackPressed(comp);
-                        Navigator.of(context).pop();
-                      }
-                    : null,
-                style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
-                child: const Text('Attack!'),
-              ),
-              const SizedBox(height: 8),
-              OutlinedButton(
-                onPressed: isStandingOnHex ? widget.onScoutPressed : null,
-                child: const Text('Scout (1 Support unit)'),
-              ),
-            ] else if (widget.hex.state == HexState.owned) ...[
-              ElevatedButton(
-                onPressed: isStandingOnHex
-                    ? () {
-                        final comp = _buildSelectedComposition();
-                        widget.onDeployGarrisonPressed(comp);
-                      }
-                    : null,
-                child: const Text('Deploy Garrison'),
-              ),
-              const SizedBox(height: 8),
-              OutlinedButton(
-                onPressed: isStandingOnHex
-                    ? () {
-                        final comp = _buildSelectedComposition();
-                        widget.onWithdrawGarrisonPressed(comp);
-                      }
-                    : null,
-                child: const Text('Withdraw Garrison'),
-              ),
-            ],
-            if (reserves.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              const Text(
-                'Select Units from Reserves:',
-                style: TextStyle(color: Colors.white70, fontSize: 12),
-              ),
-              const SizedBox(height: 4),
-              Wrap(
-                spacing: 8,
-                children: reserves.map((b) {
-                  final key = b.type;
-                  final count = _selectedUnits[key] ?? 0;
-                  return FilterChip(
-                    label: Text('${b.type} ($count/${b.count})'),
-                    selected: count > 0,
-                    onSelected: (selected) {
-                      setState(() {
-                        if (selected) {
-                          _selectedUnits[key] = b.count;
-                        } else {
-                          _selectedUnits.remove(key);
+                const SizedBox(height: 8),
+                ElevatedButton(
+                  onPressed: isStandingOnHex
+                      ? () {
+                          final comp = _buildSelectedComposition();
+                          widget.onOccupyPressed(
+                            comp,
+                            _territoryNameController.text.trim().isEmpty
+                                ? null
+                                : _territoryNameController.text.trim(),
+                          );
                         }
-                      });
-                    },
+                      : null,
+                  child: const Text('Occupy Hexagon'),
+                ),
+              ] else if (widget.hex.state == HexState.enemy) ...[
+                ElevatedButton(
+                  onPressed: isStandingOnHex
+                      ? () {
+                          final comp = _buildSelectedComposition();
+                          widget.onAttackPressed(comp);
+                          Navigator.of(context).pop();
+                        }
+                      : null,
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+                  child: const Text('Attack!'),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton(
+                  onPressed: isStandingOnHex ? widget.onScoutPressed : null,
+                  child: const Text('Scout (1 Support unit)'),
+                ),
+              ] else if (widget.hex.state == HexState.owned) ...[
+                ElevatedButton(
+                  onPressed: isStandingOnHex
+                      ? () {
+                          final comp = _buildSelectedComposition();
+                          widget.onDeployGarrisonPressed(comp);
+                        }
+                      : null,
+                  child: const Text('Deploy Garrison'),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton(
+                  onPressed: isStandingOnHex
+                      ? () {
+                          final comp = _buildSelectedComposition();
+                          widget.onWithdrawGarrisonPressed(comp);
+                        }
+                      : null,
+                  child: const Text('Withdraw Garrison'),
+                ),
+              ],
+              if (reserves.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                const Text(
+                  'Assign Units from Reserves:',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ...reserves.map((b) {
+                  final key = b.type;
+                  final controller = _unitControllers.putIfAbsent(
+                    key,
+                    () => TextEditingController(
+                      text: _selectedUnits[key] != null && _selectedUnits[key]! > 0
+                          ? '${_selectedUnits[key]}'
+                          : '',
+                    ),
                   );
-                }).toList(),
-              ),
+
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0x221D2633),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0x332196F3)),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  b.type,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Available in reserves: ${b.count}',
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          SizedBox(
+                            width: 100,
+                            child: TextField(
+                              controller: controller,
+                              keyboardType: TextInputType.number,
+                              style: const TextStyle(color: Colors.white, fontSize: 13),
+                              decoration: InputDecoration(
+                                hintText: '0',
+                                hintStyle: const TextStyle(color: Colors.white38),
+                                isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 8,
+                                ),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                  borderSide: const BorderSide(color: Color(0x442196F3)),
+                                ),
+                                enabledBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                  borderSide: const BorderSide(color: Color(0x442196F3)),
+                                ),
+                                focusedBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                  borderSide: const BorderSide(color: Colors.blueAccent),
+                                ),
+                              ),
+                              onChanged: (value) {
+                                final entered = int.tryParse(value.trim()) ?? 0;
+                                if (entered > b.count) {
+                                  controller.text = '${b.count}';
+                                  controller.selection = TextSelection.fromPosition(
+                                    TextPosition(offset: controller.text.length),
+                                  );
+                                  _selectedUnits[key] = b.count;
+                                } else if (entered <= 0) {
+                                  _selectedUnits.remove(key);
+                                } else {
+                                  _selectedUnits[key] = entered;
+                                }
+                                setState(() {});
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+              ],
             ],
           ],
-        ],
+        ),
       ),
     );
   }
