@@ -416,6 +416,22 @@ class _MapScreenState extends ConsumerState<MapScreen>
               armyOverviewAsync: armyOverviewAsync,
             ),
           ),
+          Positioned(
+            right: 16,
+            bottom: 24,
+            child: FloatingActionButton.small(
+              heroTag: 'recenter_gps_button',
+              onPressed: _recenterOnCurrentLocation,
+              backgroundColor: const Color(0xE6121824),
+              foregroundColor: Colors.blueAccent,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: const BorderSide(color: Color(0x332196F3)),
+              ),
+              tooltip: 'Center on current location',
+              child: const Icon(Icons.my_location, size: 20),
+            ),
+          ),
           if (_isZoomedOut)
             Positioned(
               bottom: 120,
@@ -728,6 +744,30 @@ class _MapScreenState extends ConsumerState<MapScreen>
         ),
         zoom: ref.read(appConfigProvider).mapDefaultZoom,
       ),
+    );
+    _scheduleViewportSync();
+  }
+
+  Future<void> _recenterOnCurrentLocation() async {
+    final map = _mapboxMap;
+    if (map == null) {
+      return;
+    }
+
+    final position = _currentPosition;
+    if (position == null) {
+      _showInfo('Waiting for GPS location...');
+      return;
+    }
+
+    await map.easeTo(
+      CameraOptions(
+        center: Point(
+          coordinates: Position(position.longitude, position.latitude),
+        ),
+        zoom: ref.read(appConfigProvider).mapDefaultZoom,
+      ),
+      MapAnimationOptions(duration: 500),
     );
     _scheduleViewportSync();
   }
