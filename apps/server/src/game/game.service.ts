@@ -597,8 +597,6 @@ export class GameService implements OnModuleInit {
       );
     }
 
-    this.assertPlayerStandingInHex(userId, h3Index);
-
     if (action === 'DEPLOY') {
       const toGarrison = this.requireReserveComposition(userId, composition, 'composition');
       this.addToGarrisonComposition(h3Index, toGarrison);
@@ -620,10 +618,7 @@ export class GameService implements OnModuleInit {
 
   async sendReinforcements(userId: string, body: Record<string, unknown>) {
     const targetH3Index = this.requireH3Index(body.targetH3Index, 'targetH3Index');
-    const battle = this.getPendingBattleForHexOrThrow(targetH3Index);
-    if (battle.defenderUserId !== userId) {
-      throw new BadRequestException('Only the defending player can reinforce this hexagon.');
-    }
+    this.getOwnedHexOrThrow(userId, targetH3Index);
 
     const composition = this.requireCompositionArray(body.composition, 'composition', {
       minItems: 1,
@@ -1361,20 +1356,6 @@ export class GameService implements OnModuleInit {
     });
   }
 
-  private getPendingBattleForHexOrThrow(h3Index: string): PendingBattle {
-    const battleId = this.pendingBattleByHex.get(h3Index);
-    if (!battleId) {
-      throw new BadRequestException('There is no active attack on the selected hexagon.');
-    }
-
-    const battle = this.pendingBattles.get(battleId);
-    if (!battle) {
-      throw new BadRequestException('The pending battle could not be found.');
-    }
-
-    return battle;
-  }
-
   private countOwnedNeighbors(ownerId: string, h3Index: string): number {
     return this.getNeighborIndexes(h3Index).filter(
       (neighbor) => this.hexes.get(neighbor)?.ownerId === ownerId,
@@ -1802,9 +1783,7 @@ export class GameService implements OnModuleInit {
     const result: SoldierBucket[] = [];
 
     for (const requestBucket of requested) {
-      const matchingBucket = hex.garrisonComposition.find(
-        (b) => b.type === requestBucket.type,
-      );
+      const matchingBucket = hex.garrisonComposition.find((b) => b.type === requestBucket.type);
 
       if (!matchingBucket || matchingBucket.count < requestBucket.count) {
         throw new BadRequestException(
