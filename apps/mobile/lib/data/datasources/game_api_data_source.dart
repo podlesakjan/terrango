@@ -76,6 +76,22 @@ class GameApiDataSource {
     );
   }
 
+  Future<void> sendReinforcements({
+    required String targetH3Index,
+    required List<Map<String, dynamic>> composition,
+    int? burnSupportCount,
+  }) async {
+    await _dio.post(
+      'territory/reinforce',
+      data: {
+        'targetH3Index': targetH3Index,
+        'composition': composition,
+        if (burnSupportCount != null) 'burnSupportCount': burnSupportCount,
+      },
+      options: _options,
+    );
+  }
+
   Future<Map<String, dynamic>> getHexDetail(String h3Index) async {
     final response = await _dio.get<Map<String, dynamic>>(
       'hex/$h3Index',

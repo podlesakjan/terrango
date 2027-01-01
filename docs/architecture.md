@@ -12,9 +12,14 @@ This document defines the technology stack, workload distribution between client
 *   **Local Geomathematics:** `h3_flutter` – C-port of the Uber H3 library integrated into Dart via FFI. It enables instant conversion of GPS coordinates to hexagon indices directly on the device.
 *   **Geolocation & Sensors:** `geolocator` – acquiring precise GPS coordinates with spoofed location detection (`isMocked`) enabled.
 *   **Environment Scanning:** `flutter_blue_plus` – low-level Bluetooth Low Energy (BLE) management for passive capturing of surrounding broadcasts in both foreground and background.
-*   **Network Communication:** `web_socket_channel` (encrypted WebSockets) for the real-time game loop and `http` for standard REST requests.
+*   **Network Communication:** `web_socket_channel` (encrypted WebSockets) for the real-time game loop and `http` / `dio` for standard REST requests.
 *   **Monetization:** `google_mobile_ads` (Google AdMob) – implementation of a static advertisement banner at the bottom of the map, handled safely via `SafeArea`.
 *   **Keep-Alive Services:** `wakelock_plus` (preventing screen dimming while walking) and `flutter_background_service` (ensuring stable BLE scanning in a pocket).
+
+### Web Client (React Application)
+*   **Framework:** React with Vite, Tailwind CSS, and Lucide icons.
+*   **Map Rendering:** Leaflet / Mapbox with H3 hexagon visualization.
+*   **Network Communication:** Socket.io client and REST API. Allows remote territory and garrison management (sending reinforcements from reserves to owned sectors without physical GPS presence).
 
 ### Server Side (Authoritative Game Server)
 *   **Runtime & Framework:** Node.js / TypeScript + **NestJS** – robust modular architecture with excellent built-in support for WebSockets (`@nestjs/websockets`).
@@ -34,16 +39,16 @@ This document defines the technology stack, workload distribution between client
 
 To achieve maximum game smoothness, save mobile phone battery, and minimize data transfer, the architecture is designed so that the client performs the maximum possible visual and deterministic calculations locally. The server acts exclusively as an **authoritative data storage and rules validator (Anticheat)**.
 
-### What the Client (Flutter) Calculates and Processes:
-1.  **Geometry Rendering:** The server sends only clean text H3 indices (e.g., `"891f1a1c62fffff"`) to the application. Using `h3_flutter`, Flutter locally calculates the exact latitudes and longitudes of all 6 vertices of the hexagon and publishes them into Mapbox runtime `GeoJSON` sources rendered through `fill` and `line` style layers above the native Mapbox base map.
+### What the Client (Flutter / Web) Calculates and Processes:
+1.  **Geometry Rendering:** The server sends only clean text H3 indices (e.g., `"891f1a1c62fffff"`) to the application. Using `h3_flutter` (or `h3-js` in web), the client locally calculates the exact latitudes and longitudes of all 6 vertices of the hexagon and publishes them into runtime `GeoJSON` sources rendered through `fill` and `line` style layers above the base map.
 2.  **Local Recruitment Calculation:** When the BLE radar captures the MAC address / UUID of a device, the client locally calculates a deterministic hash (even/odd) to classify the unit as either `Warrior` or `Support`. The captured Bluetooth ID is sent to the server for uniqueness verification and persistent recruitment.
 3.  **Bonus Calculation for UI:** When expanding an owned hexagon in the Context Panel (Screen 2), the client locally queries the H3 library for the indices of the 6 neighboring hexagons and compares them with the list of its owned fields. It immediately prints the background bonus (**+100%** defense per owned neighbor) onto the UI without burdening the server with a query.
 
 ### What the Server (NestJS) Strictly Calculates and Verifies:
 1.  **Validation of BLE ID Uniqueness (Anti-Cheat):** The server holds a historical index of all Bluetooth IDs that a given player has ever scanned. When the client sends a recruitment request, the server verifies whether the player is scanning this ID for the first time. If the ID is unique, the server aggregates the new soldier into the player's reserves.
-2.  **Authoritative Combat Simulation:** The combat calculation takes place exclusively on the server based on unit count. The server takes the attacker's soldier count, requests the defender's actual garrison count from the database, applies the spatial neighborhood bonus (+100% defense per adjacent owned hexagon, verified in PostGIS/H3), and evaluates the battle.
-3.  **Verification of Physical GPS Presence:** During any offensive or scouting action, the server compares the player's declared GPS coordinates (which passed the `isMocked` check on the client) with the actual boundaries of the target H3 hexagon. If the player is not physically standing in the hexagon, the server rejects the action.
-4.  **Logistics & Territory Cluster Management:** The server monitors the integrity of the Home Base. If a hexagon designated as the **Center 👑** is captured, the server uses a graph algorithm (Breadth-First Search over H3 indices) to recalculate the connectivity of the territory and transforms the cut-off polygons into Outposts. It also processes Outpost reinforcement logistics (applying 20% transit losses or consuming 1 Support unit for 0% losses).
+2.  **Authoritative Instant Combat Simulation:** The combat calculation takes place exclusively on the server based on unit count. The server evaluates battles instantly upon attack confirmation. It compares the attacker's army size with the defender's effective power (garrison count × (owned adjacent neighbors + 1)), instantly resolving casualties and ownership transfer.
+3.  **Verification of Physical GPS Presence (Where Required):** During offensive actions (attacking), scouting, and claiming free hexagons, the server compares the player's declared GPS coordinates (which passed the `isMocked` check on the client) with the actual boundaries of the target H3 hexagon. If the player is not physically standing in the hexagon, the server rejects the action. In contrast, remote reinforcement (`sendReinforcements`) and garrison management (`modifyGarrison`) do not require physical GPS presence.
+4.  **Logistics & Territory Cluster Management:** The server monitors the integrity of territory clusters. If hexagons are captured or disconnected, graph algorithms recalculate connectivity into Home and Outpost territories. It also processes reinforcement logistics (applying 20% transit losses for Outposts or burning 1 Support unit from reserves for 100% transmission).
 
 ---
 
@@ -108,6 +113,28 @@ Used for asynchronous operations, account management, viewing history, and stati
           "status": "success",
           "territoryId": "outpost-123",
           "createdNewTerritory": true
+        }
+        ```
+
+*   **`POST /api/v1/territory/reinforce`**
+    *   **Description:** Sends reinforcements from reserves into an already owned hexagon without requiring physical GPS presence (available from mobile and web).
+    *   **Request Body:**
+        ```json
+        {
+          "targetH3Index": "891f1a1c62fffff",
+          "composition": [
+            { "type": "WARRIOR", "count": 5 }
+          ],
+          "burnSupportCount": 1
+        }
+        ```
+    *   **Response (201):**
+        ```json
+        {
+          "status": "success",
+          "movedComposition": [{ "type": "WARRIOR", "count": 5 }],
+          "lostComposition": [],
+          "burnedSupportCount": 1
         }
         ```
 
@@ -325,7 +352,7 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
         ```
 
 *   **Event: `garrison_modify`**
-    *   **Usage:** Deploying soldiers from reserves into a garrison or withdrawing them back to reserves on an owned hexagon.
+    *   **Usage:** Deploying soldiers from reserves into a garrison or withdrawing them back to reserves on an owned hexagon remotely without physical GPS presence.
     *   **Payload:**
         ```json
         {
@@ -338,7 +365,7 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
         ```
 
 *   **Event: `send_reinforcements`**
-    *   **Usage:** Remote defense. Sending immediate reinforcements from reserves to any owned sector.
+    *   **Usage:** Remote reinforcement. Sending reinforcements from reserves to any already owned sector without requiring physical GPS presence (available from mobile and web).
     *   **Payload:**
         ```json
         {
@@ -361,7 +388,7 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
         ```
 
 *   **Event: `attack_hex`**
-    *   **Usage:** Initiating an attack on an occupied enemy hexagon (requires physical presence). The specified composition is deducted from reserves.
+    *   **Usage:** Initiating an attack on an occupied enemy hexagon (requires physical presence). Combat is evaluated immediately against the stationed garrison.
     *   **Payload:**
         ```json
         {
@@ -421,115 +448,58 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
         }
         ```
 
-*   **Event: `recruit_result`**
-    *   **Usage:** Response to a recruitment attempt.
-    *   **Payload (Success):**
-        ```json
-        {
-          "status": "SUCCESS",
-          "bluetoothId": "4A:5F:6E:7D:8C:9B",
-          "soldierType": "WARRIOR",
-          "message": "Rekrutován 1 Válečník ⚔️"
-        }
-        ```
-    *   **Payload (Duplicate):**
-        ```json
-        {
-          "status": "SKIPPED",
-          "bluetoothId": "4A:5F:6E:7D:8C:9B",
-          "message": "ID již dříve naskenováno -> Přeskočeno 🚫"
-        }
-        ```
-
-*   **Event: `incoming_attack_alert`**
-    *   **Usage:** Immediate warning for a remote defender.
-    *   **Payload:**
-        ```json
-        {
-          "defendingH3Index": "891f1a1c62fffff",
-          "territoryName": "Domovská základna",
-          "attackerName": "Ragnarok"
-        }
-        ```
-
-*   **Event: `scout_result`**
-    *   **Usage:** Delivery of scouting results. If defender has 5 or more Support units in garrison, scouting is blocked (`"JAMMED"`). Otherwise returns total soldier count (`revealedCount`).
-    *   **Payload:**
-        ```json
-        {
-          "targetH3Index": "891f1a1c62ffffa",
-          "status": "SUCCESS", 
-          "revealedCount": 12 
-        }
-        ```
-
-*   **Event: `battle_result`**
-    *   **Usage:** Immediate display of battle outcome.
-    *   **Payload:**
-        ```json
-        {
-          "battleId": "b-999",
-          "h3Index": "891f1a1c62ffffa",
-          "result": "VICTORY",
-          "myDeadCount": 2,
-          "mySurvivors": [
-            { "type": "WARRIOR", "count": 3 }
-          ]
-        }
-        ```
-
-*   **Event: `map_snapshot`**
-    *   **Usage:** Initial full map grid response after connecting.
-    *   **Payload:**
-        ```json
-        {
-          "hexagons": [
-            {
-              "h3Index": "891f1a1c62fffff",
-              "ownerName": "Warrior99",
-              "color": "#2196F3",
-              "hasGarrison": true,
-              "isCenter": true
-            },
-            {
-              "h3Index": "891f1a1c62ffffe",
-              "ownerName": null,
-              "color": null,
-              "hasGarrison": false,
-              "isCenter": false
-            }
-          ]
-        }
-        ```
-
 *   **Event: `army_update`**
-    *   **Usage:** Sent whenever the player's reserve or patrols change.
+    *   **Usage:** Transmitted whenever the player's reserve composition changes.
     *   **Payload:**
         ```json
         {
-          "reserveCount": 12,
-          "warriorCount": 10,
-          "supportCount": 2,
-          "patrolCount": 28
+          "reserveCount": 30,
+          "reserveBs": 30,
+          "patrolCount": 18
         }
         ```
 
 *   **Event: `territory_update`**
-    *   **Usage:** Sent whenever territory connectivity changes.
+    *   **Usage:** Transmitted whenever territory boundaries or count of hexes change.
     *   **Payload:**
         ```json
         {
-          "home": {
-            "id": "home-id",
-            "hexCount": 18,
-            "centerH3Index": "891f1a1c62fffff"
-          },
-          "outposts": [
-            {
-              "id": "outpost-1",
-              "name": "Chata u lesa",
-              "hexCount": 4
-            }
+          "territories": {
+            "home": {
+              "id": "home-id",
+              "name": "Hlavní základna",
+              "hexCount": 14,
+              "centerH3Index": "891f1a1c62fffff"
+            },
+            "outposts": []
+          }
+        }
+        ```
+
+*   **Event: `scout_result`**
+    *   **Usage:** Immediate response to a `scout_hex` request.
+    *   **Payload:**
+        ```json
+        {
+          "targetH3Index": "891f1a1c62ffffa",
+          "status": "SUCCESS",
+          "revealedCount": 8,
+          "revealedBs": 8
+        }
+        ```
+        *(If defender had >= 5 Support units, `status` is `"JAMMED"` and `revealedCount` is `0`.)*
+
+*   **Event: `battle_result`**
+    *   **Usage:** Immediate outcome of a resolved attack for both attacker and defender.
+    *   **Payload:**
+        ```json
+        {
+          "battleId": "b1b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d",
+          "h3Index": "891f1a1c62ffffa",
+          "result": "VICTORY",
+          "myDeadCount": 2,
+          "mySurvivors": [
+            { "type": "WARRIOR", "count": 4 }
           ]
         }
         ```

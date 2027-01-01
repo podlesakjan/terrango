@@ -1134,7 +1134,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     required int? burnSupportCount,
   }) async {
     if (!_canSendReinforcements(hex)) {
-      _showInfo('Reinforcements are available only while this hex is under attack.');
+      _showInfo('Reinforcements can only be sent to owned sectors.');
       return;
     }
 
@@ -1189,31 +1189,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   bool _canSendReinforcements(HexTile hex) {
-    if (hex.state != HexState.owned) {
-      return false;
-    }
-
-    final sync = ref.read(sessionSyncProvider);
-    final hexDetail = sync.hexDetailUpdate;
-    if (hexDetail is Map<String, dynamic>) {
-      final sameHex = hexDetail['h3Index'] == hex.h3Index;
-      final attackFlags = [
-        hexDetail['isUnderAttack'],
-        hexDetail['underAttack'],
-        hexDetail['battleActive'],
-        hexDetail['pendingBattle'],
-      ];
-      if (sameHex && attackFlags.any((flag) => flag == true)) {
-        return true;
-      }
-    }
-
-    final battleResult = sync.battleResult;
-    if (battleResult != null && battleResult['h3Index'] == hex.h3Index) {
-      return battleResult['result'] == 'VICTORY' || battleResult['result'] == 'DEFEAT';
-    }
-
-    return false;
+    return hex.state == HexState.owned;
   }
 
   String _describeScoutResult(Map<String, dynamic>? payload) {
@@ -1646,22 +1622,18 @@ class _HexBottomSheetState extends ConsumerState<_HexBottomSheet> {
                 ),
               ] else if (widget.hex.state == HexState.owned) ...[
                 ElevatedButton(
-                  onPressed: isStandingOnHex
-                      ? () {
-                          final comp = _buildSelectedComposition();
-                          widget.onDeployGarrisonPressed(comp);
-                        }
-                      : null,
+                  onPressed: () {
+                    final comp = _buildSelectedComposition();
+                    widget.onDeployGarrisonPressed(comp);
+                  },
                   child: const Text('Deploy Garrison'),
                 ),
                 const SizedBox(height: 8),
                 OutlinedButton(
-                  onPressed: isStandingOnHex
-                      ? () {
-                          final comp = _buildSelectedComposition();
-                          widget.onWithdrawGarrisonPressed(comp);
-                        }
-                      : null,
+                  onPressed: () {
+                    final comp = _buildSelectedComposition();
+                    widget.onWithdrawGarrisonPressed(comp);
+                  },
                   child: const Text('Withdraw Garrison'),
                 ),
               ],
