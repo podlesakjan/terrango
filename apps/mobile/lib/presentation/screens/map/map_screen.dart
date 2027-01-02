@@ -1008,7 +1008,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
               composition: composition,
               burnSupportCount: null,
             ),
-            onScoutPressed: () => _scoutHex(hex),
+            onScoutPressed: (supportCount) => _scoutHex(hex, supportCount: supportCount),
             onAttackPressed: (composition) => _attackHex(hex, composition),
           ),
         );
@@ -1152,10 +1152,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
-  Future<void> _scoutHex(HexTile hex) async {
+  Future<void> _scoutHex(HexTile hex, {int supportCount = 1}) async {
+    if (_currentH3Index != hex.h3Index) {
+      _showInfo('You must physically stand on this hex to perform reconnaissance.');
+      return;
+    }
+
     final controller = ref.read(gameSocketEventControllerProvider);
-    controller.sendScoutHex(hex.h3Index);
-    _showInfo('Scout action was sent (cost: 1 Support).');
+    controller.sendScoutHex(hex.h3Index, supportCount: supportCount);
+    _showInfo('Scouting mission dispatched ($supportCount Support burned).');
   }
 
   Future<void> _attackHex(HexTile hex, List<Map<String, dynamic>> composition) async {
@@ -1199,15 +1204,35 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
     final status = (payload['status'] as String?)?.toUpperCase();
     final targetH3Index = payload['targetH3Index'] as String?;
+    final burned = (payload['burnedSupportCount'] as num?)?.toInt() ?? 1;
+
+    if (status == 'EXACT') {
+      final revealed = (payload['revealedCount'] as num?)?.toInt() ?? 0;
+      final comp = payload['composition'];
+      if (comp is List && comp.isNotEmpty) {
+        return 'Reconnaissance completed on $targetH3Index: Exact garrison $revealed soldiers! Breakdown revealed.';
+      }
+      return 'Reconnaissance completed on $targetH3Index: Exactly $revealed soldiers garrisoned (Burned: $burned Support).';
+    }
+
+    if (status == 'ESTIMATE') {
+      final min = (payload['minCount'] as num?)?.toInt();
+      final max = (payload['maxCount'] as num?)?.toInt();
+      final error = (payload['errorMarginPercent'] as num?)?.toInt() ?? 15;
+      return 'Intelligence refined: Estimated $min–$max soldiers (±$error%, Burned: $burned Support).';
+    }
+
     if (status == 'JAMMED') {
       return 'Scout was jammed${targetH3Index != null ? ' for $targetH3Index' : ''} (Enemy Support garrison blocked radar).';
     }
+
     if (status == 'SUCCESS') {
       final revealedCount = (payload['revealedCount'] as num?)?.toInt() ??
           (payload['revealedBs'] as num?)?.toInt() ??
           0;
       return 'Scout succeeded${targetH3Index != null ? ' on $targetH3Index' : ''}: $revealedCount soldiers garrisoned.';
     }
+
     return 'Scout result received.';
   }
 
@@ -1445,7 +1470,7 @@ class _HexBottomSheet extends ConsumerStatefulWidget {
   final ValueChanged<List<Map<String, dynamic>>> onSendReinforcementPressed;
   final ValueChanged<List<Map<String, dynamic>>> onSendReinforcementBurnPressed;
   final ValueChanged<List<Map<String, dynamic>>> onSendReinforcementLossyPressed;
-  final VoidCallback onScoutPressed;
+  final void Function(int supportCount) onScoutPressed;
   final ValueChanged<List<Map<String, dynamic>>> onAttackPressed;
 
   @override
@@ -1498,7 +1523,23 @@ class _HexBottomSheetState extends ConsumerState<_HexBottomSheet> {
   Widget build(BuildContext context) {
     final armyOverview = ref.watch(armyOverviewProvider).valueOrNull;
     final reserves = armyOverview?.reserves ?? const [];
+    final availableSupports = reserves
+        .where((b) => b.type == 'SUPPORT')
+        .fold<int>(0, (sum, b) => sum + b.count);
     final isStandingOnHex = widget.currentH3Index == widget.hex.h3Index;
+
+    // Enemy intelligence analysis
+    final detail = _hexDetail;
+    final jammingMap = detail?['jamming'] as Map<String, dynamic>?;
+    final intelMap = detail?['scoutIntel'] as Map<String, dynamic>?;
+    final hasSupportDefenders = jammingMap?['hasSupportDefenders'] == true;
+    final jammingLevel = (jammingMap?['jammingLevel'] as num?)?.toInt() ?? 0;
+    final intelStatus = (intelMap?['status'] as String?)?.toUpperCase();
+    final revealedGarrisonCount = (intelMap?['revealedCount'] as num?)?.toInt() ??
+        (detail?['garrisonCount'] as num?)?.toInt();
+    final minCount = (intelMap?['minCount'] as num?)?.toInt();
+    final maxCount = (intelMap?['maxCount'] as num?)?.toInt();
+    final errorMargin = (intelMap?['errorMarginPercent'] as num?)?.toInt();
 
     return Container(
       decoration: const BoxDecoration(
@@ -1604,6 +1645,64 @@ class _HexBottomSheetState extends ConsumerState<_HexBottomSheet> {
                   child: const Text('Occupy Hexagon'),
                 ),
               ] else if (widget.hex.state == HexState.enemy) ...[
+                // Enemy Intelligence Card
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0x221D2633),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: hasSupportDefenders ? Colors.amber.withOpacity(0.4) : Colors.greenAccent.withOpacity(0.4),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            hasSupportDefenders ? Icons.radar : Icons.remove_red_eye_outlined,
+                            size: 16,
+                            color: hasSupportDefenders ? Colors.amberAccent : Colors.greenAccent,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            hasSupportDefenders
+                                ? 'Radar Jamming Active (Level $jammingLevel)'
+                                : 'No Radar Jamming (0 Support Defenders)',
+                            style: TextStyle(
+                              color: hasSupportDefenders ? Colors.amberAccent : Colors.greenAccent,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      if (!hasSupportDefenders && revealedGarrisonCount != null)
+                        Text(
+                          'Unobscured garrison: $revealedGarrisonCount soldiers',
+                          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                        )
+                      else if (intelStatus == 'EXACT' && revealedGarrisonCount != null)
+                        Text(
+                          'Reconnaissance complete: Exactly $revealedGarrisonCount soldiers',
+                          style: const TextStyle(color: Colors.greenAccent, fontSize: 13, fontWeight: FontWeight.bold),
+                        )
+                      else if (intelStatus == 'ESTIMATE' && minCount != null && maxCount != null)
+                        Text(
+                          'Estimated garrison: $minCount–$maxCount soldiers (±$errorMargin%)',
+                          style: const TextStyle(color: Colors.cyanAccent, fontSize: 13, fontWeight: FontWeight.bold),
+                        )
+                      else
+                        Text(
+                          detail?['fogOfWar'] as String? ?? '??? soldiers (Jamming Active)',
+                          style: const TextStyle(color: Colors.white70, fontSize: 13),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
                 ElevatedButton(
                   onPressed: isStandingOnHex
                       ? () {
@@ -1616,10 +1715,21 @@ class _HexBottomSheetState extends ConsumerState<_HexBottomSheet> {
                   child: const Text('Attack!'),
                 ),
                 const SizedBox(height: 8),
-                OutlinedButton(
-                  onPressed: isStandingOnHex ? widget.onScoutPressed : null,
-                  child: const Text('Scout (1 Support unit)'),
-                ),
+                if (hasSupportDefenders && intelStatus != 'EXACT')
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.satellite_alt, size: 16),
+                    onPressed: isStandingOnHex && availableSupports > 0
+                        ? () {
+                            widget.onScoutPressed(1);
+                            Navigator.of(context).pop();
+                          }
+                        : null,
+                    label: Text(
+                      intelStatus == 'ESTIMATE'
+                          ? 'Refine Reconnaissance (–1 Support 📡)'
+                          : 'Scout Hex (–1 Support 📡)',
+                    ),
+                  ),
               ] else if (widget.hex.state == HexState.owned) ...[
                 ElevatedButton(
                   onPressed: () {

@@ -212,7 +212,8 @@ class _RecruitmentScreenState extends ConsumerState<RecruitmentScreen>
     for (var i = 0; i < bluetoothId.length; i++) {
       hash = ((hash << 5) - hash + bluetoothId.codeUnitAt(i)) & 0x7fffffff;
     }
-    return hash.isEven ? 'Warrior' : 'Support';
+    // Asymmetric 1:5 ratio: 1 in 6 is Support (~16.7%), 5 in 6 is Warrior (~83.3%)
+    return (hash % 6) == 0 ? 'Support' : 'Warrior';
   }
 
   String _fallbackRecruitMessage({
@@ -247,111 +248,219 @@ class _RecruitmentScreenState extends ConsumerState<RecruitmentScreen>
     }
   }
 
-  String _timeAgo(DateTime createdAt) {
-    final seconds = DateTime.now().toUtc().difference(createdAt).inSeconds;
-    if (seconds < 60) {
-      return '${seconds}s ago';
-    }
-    final minutes = seconds ~/ 60;
-    if (minutes < 60) {
-      return '${minutes}m ago';
-    }
-    final hours = minutes ~/ 60;
-    return '${hours}h ago';
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('BLE Radar Scanner'),
+        actions: [
+          IconButton(
+            tooltip: _isScanning ? 'Stop radar' : 'Start radar',
+            icon: Icon(_isScanning ? Icons.stop_circle : Icons.play_circle_fill),
+            onPressed: () {
+              if (_isScanning) {
+                _stopScan();
+              } else {
+                _startScan();
+              }
+            },
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          const SizedBox(height: 12),
+          _RecruitSummaryCard(
+            total: _sessionRecruitedCount,
+            warriors: _sessionRecruitedWarriors,
+            supports: _sessionRecruitedSupports,
+          ),
+          const SizedBox(height: 12),
+          Center(
+            child: SizedBox(
+              width: 220,
+              height: 220,
+              child: AnimatedBuilder(
+                animation: _radarController,
+                builder: (context, _) {
+                  return CustomPaint(
+                    painter: _RadarPainter(
+                      progress: _radarController.value,
+                      isScanning: _isScanning,
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Icon(
+                  _isScanning ? Icons.radar : Icons.radar_outlined,
+                  size: 16,
+                  color: _isScanning ? Colors.greenAccent : Colors.white38,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  _isScanning ? 'Scanning for nearby signals...' : 'Radar idle',
+                  style: TextStyle(
+                    color: _isScanning ? Colors.greenAccent : Colors.white54,
+                    fontSize: 12,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Divider(height: 1),
+          Expanded(
+            child: _feed.isEmpty
+              ? const Center(
+                  child: Text('No signals scanned yet.'),
+                )
+              : ListView.builder(
+                  itemCount: _feed.length,
+                  itemBuilder: (context, index) {
+                    final item = _feed[index];
+                    return ListTile(
+                      dense: true,
+                      leading: Icon(
+                        item.isError ? Icons.cancel_outlined : Icons.check_circle_outline,
+                        color: item.isError ? Colors.amberAccent : Colors.greenAccent,
+                        size: 18,
+                      ),
+                      title: Text(item.message),
+                      subtitle: Text(
+                        item.createdAt.toIso8601String(),
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    );
+                  },
+                ),
+          ),
+        ],
+      ),
+    );
   }
+}
+
+class _RecruitSummaryCard extends StatelessWidget {
+  const _RecruitSummaryCard({
+    required this.total,
+    required this.warriors,
+    required this.supports,
+  });
+
+  final int total;
+  final int warriors;
+  final int supports;
 
   @override
   Widget build(BuildContext context) {
-    final armyOverview = ref.watch(armyOverviewProvider).valueOrNull;
-    final reserveCount = armyOverview?.reserveCount ?? 0;
-    final warriorCount = armyOverview?.warriorCount ?? 0;
-    final supportCount = armyOverview?.supportCount ?? 0;
-    final radarSize = MediaQuery.of(context).size.width / 3;
-
-    return Scaffold(
-      appBar: AppBar(title: const Text('Recruitment Radar')),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: SizedBox(
-                  width: radarSize,
-                  height: radarSize,
-                  child: AnimatedBuilder(
-                    animation: _radarController,
-                    builder: (context, _) {
-                      return CustomPaint(
-                        painter: _RadarPainter(
-                          sweepAngle: _radarController.value * math.pi * 2,
-                        ),
-                      );
-                    },
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: const Color(0xAA0B0F16),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(_isScanning ? 'Automatic recruitment is active' : 'Automatic recruitment is paused'),
-                      const SizedBox(height: 6),
-                      Text('Scanned devices this session: ${_seenBluetoothIds.length}'),
-                      Text('Recruited this session: $_sessionRecruitedCount ($_sessionRecruitedWarriors Warriors, $_sessionRecruitedSupports Support)'),
-                      Text('Reserve overview: $reserveCount soldiers ($warriorCount Warriors, $supportCount Support)'),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                'Recruitment feed',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 8),
-              Expanded(
-                child: _feed.isEmpty
-                    ? const Center(
-                        child: Text('No recruitment events yet. Keep scanning nearby devices.'),
-                      )
-                    : ListView.separated(
-                        itemCount: _feed.length,
-                        separatorBuilder: (context, index) => const Divider(height: 1),
-                        itemBuilder: (context, index) {
-                          final item = _feed[index];
-                          return ListTile(
-                            dense: true,
-                            leading: Icon(
-                              item.isError ? Icons.error_outline : Icons.radar,
-                              color: item.isError
-                                  ? Theme.of(context).colorScheme.error
-                                  : Theme.of(context).colorScheme.primary,
-                            ),
-                            title: Text(item.message),
-                            subtitle: Text(_timeAgo(item.createdAt)),
-                          );
-                        },
-                      ),
-              ),
-            ],
-          ),
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: [
+            _StatItem(label: 'Total', value: '$total', color: Colors.blueAccent),
+            _StatItem(label: 'Warriors', value: '$warriors', color: Colors.orangeAccent),
+            _StatItem(label: 'Supports', value: '$supports', color: Colors.cyanAccent),
+          ],
         ),
       ),
     );
   }
 }
 
+class _StatItem extends StatelessWidget {
+  const _StatItem({required this.label, required this.value, required this.color});
+
+  final String label;
+  final String value;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text(value, style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: color)),
+        const SizedBox(height: 2),
+        Text(label, style: const TextStyle(fontSize: 12, color: Colors.white70)),
+      ],
+    );
+  }
+}
+
+class _RadarPainter extends CustomPainter {
+  _RadarPainter({required this.progress, required this.isScanning});
+
+  final double progress;
+  final bool isScanning;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = math.min(size.width, size.height) / 2;
+
+    final gridPaint = Paint()
+      ..color = const Color(0x332196F3)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2;
+
+    for (var i = 1; i <= 3; i++) {
+      canvas.drawCircle(center, radius * (i / 3), gridPaint);
+    }
+    canvas.drawLine(Offset(center.dx - radius, center.dy), Offset(center.dx + radius, center.dy), gridPaint);
+    canvas.drawLine(Offset(center.dx, center.dy - radius), Offset(center.dx, center.dy + radius), gridPaint);
+
+    if (isScanning) {
+      final sweepAngle = math.pi / 3;
+      final startAngle = progress * 2 * math.pi;
+
+      final sweepPaint = Paint()
+        ..shader = SweepGradient(
+          center: Alignment.center,
+          startAngle: 0,
+          endAngle: sweepAngle,
+          colors: const [Color(0x002196F3), Color(0x882196F3)],
+          transform: GradientRotation(startAngle),
+        ).createShader(Rect.fromCircle(center: center, radius: radius))
+        ..style = PaintingStyle.fill;
+
+      canvas.drawArc(
+        Rect.fromCircle(center: center, radius: radius),
+        startAngle,
+        sweepAngle,
+        true,
+        sweepPaint,
+      );
+
+      final linePaint = Paint()
+        ..color = const Color(0xFF64B5F6)
+        ..strokeWidth = 2;
+      final endLineAngle = startAngle + sweepAngle;
+      final lineEnd = Offset(
+        center.dx + radius * math.cos(endLineAngle),
+        center.dy + radius * math.sin(endLineAngle),
+      );
+      canvas.drawLine(center, lineEnd, linePaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RadarPainter oldDelegate) {
+    return oldDelegate.progress != progress || oldDelegate.isScanning != isScanning;
+  }
+}
+
 class _RecruitFeedEntry {
-  const _RecruitFeedEntry({
+  _RecruitFeedEntry({
     required this.createdAt,
     required this.message,
     required this.isError,
@@ -360,57 +469,4 @@ class _RecruitFeedEntry {
   final DateTime createdAt;
   final String message;
   final bool isError;
-}
-
-class _RadarPainter extends CustomPainter {
-  const _RadarPainter({required this.sweepAngle});
-
-  final double sweepAngle;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final radius = size.width / 2;
-
-    final backgroundPaint = Paint()
-      ..color = const Color(0x332196F3)
-      ..style = PaintingStyle.fill;
-    canvas.drawCircle(center, radius, backgroundPaint);
-
-    final circlePaint = Paint()
-      ..color = const Color(0x662196F3)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
-
-    canvas.drawCircle(center, radius * 0.33, circlePaint);
-    canvas.drawCircle(center, radius * 0.66, circlePaint);
-    canvas.drawCircle(center, radius, circlePaint);
-
-    final linePaint = Paint()
-      ..color = const Color(0x442196F3)
-      ..strokeWidth = 1;
-    canvas.drawLine(Offset(center.dx, 0), Offset(center.dx, size.height), linePaint);
-    canvas.drawLine(Offset(0, center.dy), Offset(size.width, center.dy), linePaint);
-
-    final sweepPaint = Paint()
-      ..shader = SweepGradient(
-        startAngle: 0,
-        endAngle: math.pi * 2,
-        colors: const [
-          Color(0x002196F3),
-          Color(0x222196F3),
-          Color(0xAA2196F3),
-        ],
-        stops: const [0.0, 0.75, 1.0],
-        transform: GradientRotation(sweepAngle),
-      ).createShader(Rect.fromCircle(center: center, radius: radius))
-      ..style = PaintingStyle.fill;
-
-    canvas.drawCircle(center, radius, sweepPaint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _RadarPainter oldDelegate) {
-    return oldDelegate.sweepAngle != sweepAngle;
-  }
 }

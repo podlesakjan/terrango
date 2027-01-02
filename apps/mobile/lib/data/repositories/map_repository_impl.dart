@@ -140,6 +140,10 @@ class MapRepositoryImpl implements MapRepository {
             territoryName: tile.territoryName ?? existing.territoryName,
             backgroundBonusPercent:
                 tile.backgroundBonusPercent ?? existing.backgroundBonusPercent,
+            jamming: tile.jamming ?? existing.jamming,
+            scoutIntel: tile.scoutIntel ?? existing.scoutIntel,
+            garrisonCount: tile.garrisonCount ?? existing.garrisonCount,
+            fogOfWar: tile.fogOfWar ?? existing.fogOfWar,
           );
     _emitCurrent();
   }

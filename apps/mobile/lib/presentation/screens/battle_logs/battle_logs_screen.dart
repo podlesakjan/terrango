@@ -44,7 +44,7 @@ class BattleLogsScreen extends ConsumerWidget {
             return ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                _SectionHeader(
+                const _SectionHeader(
                   title: 'Clash History',
                   subtitle: 'Victories are shown in green, defeats in red. Opponent losses stay hidden.',
                 ),
@@ -59,7 +59,7 @@ class BattleLogsScreen extends ConsumerWidget {
                 const SizedBox(height: 12),
                 const _SectionHeader(
                   title: 'Spy Reports',
-                  subtitle: 'Scouting results from your Support units.',
+                  subtitle: 'Progressive reconnaissance and intelligence from your Support units.',
                 ),
                 const SizedBox(height: 8),
                 if (spyReports.isEmpty)
@@ -130,22 +130,41 @@ class _CombatLogCard extends StatelessWidget {
     final timestamp = (log['timestamp'] as String?) ?? '';
     final h3Index = (log['h3Index'] as String?) ?? '-';
 
-    final isVictory = result == 'VICTORY' || result == 'SUCCESS';
+    final isVictory = result == 'VICTORY' || result == 'SUCCESS' || result == 'EXACT';
+    final isEstimate = result == 'ESTIMATE';
+    final isFailure = result == 'DEFEAT' || result == 'JAMMED';
+
     final resultColor = isVictory
         ? Colors.greenAccent
-        : result == 'DEFEAT' || result == 'JAMMED'
-            ? Colors.redAccent
-            : Theme.of(context).colorScheme.primary;
+        : isEstimate
+            ? Colors.cyanAccent
+            : isFailure
+                ? Colors.redAccent
+                : Theme.of(context).colorScheme.primary;
 
     final revealedCount = (log['revealedCount'] as num?)?.toInt() ??
         (log['revealedBs'] as num?)?.toInt() ??
         0;
+    final minCount = (log['minCount'] as num?)?.toInt();
+    final maxCount = (log['maxCount'] as num?)?.toInt();
+    final errorMargin = (log['errorMarginPercent'] as num?)?.toInt();
+    final burnedSupport = (log['burnedSupportCount'] as num?)?.toInt() ?? 1;
 
-    final details = type == 'ATTACK'
-        ? 'Dead: ${(log['myDead'] as num?)?.toInt() ?? 0} • Survivors: ${_survivorCount(log['mySurvivors'])}'
-        : result == 'JAMMED'
-            ? 'Scouting was jammed by enemy defenses'
-            : 'Revealed soldiers: $revealedCount';
+    String details;
+    if (type == 'ATTACK') {
+      details = 'Dead: ${(log['myDead'] as num?)?.toInt() ?? 0} • Survivors: ${_survivorCount(log['mySurvivors'])}';
+    } else {
+      // SCOUT log
+      if (result == 'EXACT') {
+        details = 'Exact garrison revealed: $revealedCount soldiers (Burned: $burnedSupport 📡)';
+      } else if (result == 'ESTIMATE' && minCount != null && maxCount != null) {
+        details = 'Estimated garrison: $minCount–$maxCount soldiers (±${errorMargin ?? 15}%, Burned: $burnedSupport 📡)';
+      } else if (result == 'JAMMED') {
+        details = 'Scouting was jammed by enemy electronic countermeasures';
+      } else {
+        details = 'Revealed soldiers: $revealedCount (Burned: $burnedSupport 📡)';
+      }
+    }
 
     return Card(
       child: Padding(
@@ -198,9 +217,9 @@ class _CombatLogCard extends StatelessWidget {
   int _survivorCount(dynamic survivors) {
     if (survivors is List) {
       var total = 0;
-      for (final s in survivors) {
-        if (s is Map && s['count'] is num) {
-          total += (s['count'] as num).toInt();
+      for (final item in survivors) {
+        if (item is Map && item['count'] is num) {
+          total += (item['count'] as num).toInt();
         } else {
           total += 1;
         }

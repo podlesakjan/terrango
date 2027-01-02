@@ -41,14 +41,18 @@ To achieve maximum game smoothness, save mobile phone battery, and minimize data
 
 ### What the Client (Flutter / Web) Calculates and Processes:
 1.  **Geometry Rendering:** The server sends only clean text H3 indices (e.g., `"891f1a1c62fffff"`) to the application. Using `h3_flutter` (or `h3-js` in web), the client locally calculates the exact latitudes and longitudes of all 6 vertices of the hexagon and publishes them into runtime `GeoJSON` sources rendered through `fill` and `line` style layers above the base map.
-2.  **Local Recruitment Calculation:** When the BLE radar captures the MAC address / UUID of a device, the client locally calculates a deterministic hash (even/odd) to classify the unit as either `Warrior` or `Support`. The captured Bluetooth ID is sent to the server for uniqueness verification and persistent recruitment.
+2.  **Local Recruitment Calculation:** When the BLE radar captures the MAC address / UUID of a device, the client locally calculates a deterministic hash yielding a 1:5 ratio (~16.7% Support, ~83.3% Warrior) to classify the unit. The captured Bluetooth ID is sent to the server for uniqueness verification and persistent recruitment.
 3.  **Bonus Calculation for UI:** When expanding an owned hexagon in the Context Panel (Screen 2), the client locally queries the H3 library for the indices of the 6 neighboring hexagons and compares them with the list of its owned fields. It immediately prints the background bonus (**+100%** defense per owned neighbor) onto the UI without burdening the server with a query.
 
 ### What the Server (NestJS) Strictly Calculates and Verifies:
 1.  **Validation of BLE ID Uniqueness (Anti-Cheat):** The server holds a historical index of all Bluetooth IDs that a given player has ever scanned. When the client sends a recruitment request, the server verifies whether the player is scanning this ID for the first time. If the ID is unique, the server aggregates the new soldier into the player's reserves.
-2.  **Authoritative Instant Combat Simulation:** The combat calculation takes place exclusively on the server based on unit count. The server evaluates battles instantly upon attack confirmation. It compares the attacker's army size with the defender's effective power (garrison count × (owned adjacent neighbors + 1)), instantly resolving casualties and ownership transfer.
-3.  **Verification of Physical GPS Presence (Where Required):** During offensive actions (attacking), scouting, and claiming free hexagons, the server compares the player's declared GPS coordinates (which passed the `isMocked` check on the client) with the actual boundaries of the target H3 hexagon. If the player is not physically standing in the hexagon, the server rejects the action. In contrast, remote reinforcement (`sendReinforcements`) and garrison management (`modifyGarrison`) do not require physical GPS presence.
-4.  **Logistics & Territory Cluster Management:** The server monitors the integrity of territory clusters. If hexagons are captured or disconnected, graph algorithms recalculate connectivity into Home and Outpost territories. It also processes reinforcement logistics (applying 20% transit losses for Outposts or burning 1 Support unit from reserves for 100% transmission).
+2.  **Authoritative Instant Combat Simulation:** The combat calculation takes place exclusively on the server based on unit count. All units (Warriors and Supports) contribute 1:1 to combat power. The server evaluates battles instantly upon attack confirmation. It compares the attacker's army size with the defender's effective power (garrison count × (owned adjacent neighbors + 1)), instantly resolving casualties and ownership transfer.
+3.  **Radar Jamming & Progressive Reconnaissance Calculation:**
+    *   Evaluates the percentage share of Support units in the defender's garrison to determine the base Jamming Level (Level 0 = 0% error, Level 1 = ±15%, Level 2 = ±30%, Level 3 = ±45%, Level 4 = ±60%).
+    *   Tracks deployed attacking Support units for progressive refinement (1 deployed Support cancels 1 Jamming Level). If Jamming Level reaches 0, exact count is returned; if overmatched by +1 Support, the full garrison composition is returned.
+    *   Defending Support units remain in the garrison and are not consumed during enemy reconnaissance.
+4.  **Verification of Physical GPS Presence (Where Required):** During offensive actions (attacking), scouting, and claiming free hexagons, the server compares the player's declared GPS coordinates (which passed the `isMocked` check on the client) with the actual boundaries of the target H3 hexagon. If the player is not physically standing in the hexagon, the server rejects the action. In contrast, remote reinforcement (`sendReinforcements`) and garrison management (`modifyGarrison`) do not require physical GPS presence.
+5.  **Logistics & Territory Cluster Management:** The server monitors the integrity of territory clusters. If hexagons are captured or disconnected, graph algorithms recalculate connectivity into Home and Outpost territories. It also processes reinforcement logistics (applying 20% transit losses for Outposts or burning 1 Support unit from reserves for 100% transmission).
 
 ---
 
@@ -139,7 +143,7 @@ Used for asynchronous operations, account management, viewing history, and stati
         ```
 
 *   **`GET /api/v1/hex/:h3Index`**
-    *   **Description:** Loads the full authoritative data for the Tactical Map Context Panel after the player taps a hexagon. For an owned hexagon, the response includes territory information, exact garrison composition (Warriors and Supports), and the current reserve snapshot needed for `DEPLOY` / `WITHDRAW` actions.
+    *   **Description:** Loads authoritative data for the Tactical Map Context Panel. For enemy hexagons, includes jamming status and intelligence data (if 0 defending Supports, exact count is returned; if jammed, returns jamming level or last known scout intelligence).
     *   **Response (200) - Owned Hexagon Example:**
         ```json
         {
@@ -165,7 +169,26 @@ Used for asynchronous operations, account management, viewing history, and stati
           ]
         }
         ```
-        *(For `state: FREE` and `state: ENEMY`, the server returns the same envelope with only the fields relevant to that interaction mode.)*
+    *   **Response (200) - Enemy Hexagon Example (Jammed):**
+        ```json
+        {
+          "h3Index": "891f1a1c62ffffa",
+          "state": "ENEMY",
+          "ownerName": "GeneralZod",
+          "jamming": {
+            "isJammed": true,
+            "jammingLevel": 2,
+            "hasSupportDefenders": true
+          },
+          "scoutIntel": {
+            "status": "ESTIMATE",
+            "minCount": 34,
+            "maxCount": 46,
+            "errorMarginPercent": 15,
+            "supportsDeployed": 1
+          }
+        }
+        ```
 
 *   **`PATCH /api/v1/territory/:id/center`**
     *   **Description:** Changes the Center 👑 of the selected Home Territory.
@@ -258,8 +281,20 @@ Used for asynchronous operations, account management, viewing history, and stati
             "timestamp": "2026-07-17T12:15:00Z",
             "type": "SCOUT",
             "h3Index": "891f1a1c62ffffb",
-            "result": "SUCCESS",
-            "revealedCount": 12
+            "result": "ESTIMATE",
+            "minCount": 34,
+            "maxCount": 46,
+            "errorMarginPercent": 15,
+            "burnedSupportCount": 1
+          },
+          {
+            "id": "log-3",
+            "timestamp": "2026-07-17T12:16:30Z",
+            "type": "SCOUT",
+            "h3Index": "891f1a1c62ffffb",
+            "result": "EXACT",
+            "revealedCount": 40,
+            "burnedSupportCount": 1
           }
         ]
         ```
@@ -379,16 +414,17 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
         *(If target is an Outpost and `burnSupportCount` is `null`, 20% transit losses are applied. If `burnSupportCount > 0`, that many Support units are removed from reserves instead and the soldiers arrive at 100% capacity.)*
 
 *   **Event: `scout_hex`**
-    *   **Usage:** Activating espionage on an enemy hexagon (requires physical presence). Server consumes 1 Support unit from reserves.
+    *   **Usage:** Activating reconnaissance or progressive refinement on an enemy hexagon (requires physical GPS presence on the target hex). Server permanently burns 1 (or specified count of) Support unit from the attacker's reserve and reduces effective jamming by that amount.
     *   **Payload:**
         ```json
         {
-          "targetH3Index": "891f1a1c62ffffa"
+          "targetH3Index": "891f1a1c62ffffa",
+          "supportCount": 1
         }
         ```
 
 *   **Event: `attack_hex`**
-    *   **Usage:** Initiating an attack on an occupied enemy hexagon (requires physical presence). Combat is evaluated immediately against the stationed garrison.
+    *   **Usage:** Initiating an attack on an occupied enemy hexagon (requires physical presence). Combat is evaluated immediately against the stationed garrison. All units (Warriors + Supports) participate equally.
     *   **Payload:**
         ```json
         {
@@ -422,29 +458,23 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
 
 *   **Event: `hex_detail_update`**
     *   **Usage:** Sends the full authoritative state of a single hexagon for the currently opened Context Panel.
-    *   **Payload (Owned Hexagon Example):**
+    *   **Payload (Enemy Hexagon Example):**
         ```json
         {
-          "h3Index": "891f1a1c62fffff",
-          "state": "OWNED",
-          "territory": {
-            "id": "home-id",
-            "name": "Domovská základna",
-            "type": "HOME"
+          "h3Index": "891f1a1c62ffffa",
+          "state": "ENEMY",
+          "ownerName": "Nepřítel01",
+          "jamming": {
+            "isJammed": true,
+            "jammingLevel": 2,
+            "hasSupportDefenders": true
           },
-          "isCenter": true,
-          "backgroundBonusPercent": 200,
-          "garrison": {
-            "soldierCount": 6,
-            "composition": [
-              { "type": "WARRIOR", "count": 5 },
-              { "type": "SUPPORT", "count": 1 }
-            ]
-          },
-          "reserve": [
-            { "type": "WARRIOR", "count": 10 },
-            { "type": "SUPPORT", "count": 2 }
-          ]
+          "intel": {
+            "level": "ESTIMATE",
+            "minCount": 34,
+            "maxCount": 46,
+            "errorMarginPercent": 15
+          }
         }
         ```
 
@@ -477,17 +507,33 @@ The WebSocket connection is initiated on the Tactical Map (Screen 2) and remains
         ```
 
 *   **Event: `scout_result`**
-    *   **Usage:** Immediate response to a `scout_hex` request.
-    *   **Payload:**
+    *   **Usage:** Immediate response to a `scout_hex` request reflecting the newly reached intelligence level.
+    *   **Payload - Progressive Estimate Example:**
         ```json
         {
           "targetH3Index": "891f1a1c62ffffa",
-          "status": "SUCCESS",
-          "revealedCount": 8,
-          "revealedBs": 8
+          "status": "ESTIMATE",
+          "minCount": 34,
+          "maxCount": 46,
+          "errorMarginPercent": 15,
+          "effectiveJammingLevel": 1,
+          "burnedSupportCount": 1
         }
         ```
-        *(If defender had >= 5 Support units, `status` is `"JAMMED"` and `revealedCount` is `0`.)*
+    *   **Payload - Fully Resolved Example:**
+        ```json
+        {
+          "targetH3Index": "891f1a1c62ffffa",
+          "status": "EXACT",
+          "revealedCount": 40,
+          "effectiveJammingLevel": 0,
+          "burnedSupportCount": 1,
+          "composition": [
+            { "type": "WARRIOR", "count": 32 },
+            { "type": "SUPPORT", "count": 8 }
+          ]
+        }
+        ```
 
 *   **Event: `battle_result`**
     *   **Usage:** Immediate outcome of a resolved attack for both attacker and defender.

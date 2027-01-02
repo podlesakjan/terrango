@@ -5,14 +5,22 @@ export const LOCATION_TTL_MS = 5 * 60_000;
 export const MAX_SPEED_KMH = 300;
 
 export const SCOUT_COST_SUPPORT = 1;
-export const COUNTER_SCOUT_REQUIRED_SUPPORT = 5;
+export const COUNTER_SCOUT_REQUIRED_SUPPORT = 5; // Kept for reference / backward compat
 export const OUTPOST_TRANSMISSION_TAX = 0.2;
+
+export const JAMMING_LEVELS = [
+  { minRatio: 0.0, level: 0, errorPercent: 0 },
+  { minRatio: 0.01, level: 1, errorPercent: 15 },
+  { minRatio: 0.11, level: 2, errorPercent: 30 },
+  { minRatio: 0.21, level: 3, errorPercent: 45 },
+  { minRatio: 0.31, level: 4, errorPercent: 60 },
+] as const;
 
 export type SoldierType = 'WARRIOR' | 'SUPPORT';
 export type TerritoryType = 'HOME' | 'OUTPOST';
 export type GarrisonAction = 'DEPLOY' | 'WITHDRAW';
 export type RecruitStatus = 'SUCCESS' | 'SKIPPED';
-export type ScoutStatus = 'SUCCESS' | 'JAMMED';
+export type ScoutStatus = 'SUCCESS' | 'JAMMED' | 'ESTIMATE' | 'EXACT';
 export type BattleResult = 'VICTORY' | 'DEFEAT';
 
 // Kept for backward compatibility during transition
@@ -89,10 +97,15 @@ export interface AttackLogEntry {
 }
 
 export interface ScoutLogEntry {
+  burnedSupportCount?: number;
+  errorMarginPercent?: number;
   h3Index: string;
   id: string;
+  maxCount?: number;
+  minCount?: number;
   result: ScoutStatus;
   revealedBs?: number;
+  revealedComposition?: SoldierBucket[];
   revealedCount: number;
   timestamp: string;
   type: 'SCOUT';
@@ -144,6 +157,12 @@ export interface RecruitResultPayload {
 }
 
 export interface ScoutResultPayload {
+  burnedSupportCount: number;
+  composition?: SoldierBucket[];
+  effectiveJammingLevel: number;
+  errorMarginPercent: number;
+  maxCount?: number;
+  minCount?: number;
   revealedBs?: number;
   revealedCount: number;
   status: ScoutStatus;
@@ -184,12 +203,28 @@ export interface HexDetailOwnedPayload {
   };
 }
 
+export interface HexJammingInfo {
+  hasSupportDefenders: boolean;
+  isJammed: boolean;
+  jammingLevel: number;
+}
+
 export interface HexDetailEnemyPayload {
   canAttack: boolean;
   canScout: boolean;
-  fogOfWar: '??? soldiers' | '??? BS';
+  fogOfWar: string;
+  garrisonCount?: number;
   h3Index: string;
+  jamming: HexJammingInfo;
   ownerName: string;
+  scoutIntel?: {
+    composition?: SoldierBucket[];
+    errorMarginPercent?: number;
+    maxCount?: number;
+    minCount?: number;
+    revealedCount?: number;
+    status: ScoutStatus;
+  };
   state: 'ENEMY';
 }
 

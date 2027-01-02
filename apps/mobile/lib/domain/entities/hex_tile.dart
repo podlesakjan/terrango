@@ -1,5 +1,60 @@
 enum HexState { free, owned, enemy }
 
+class HexJammingData {
+  const HexJammingData({
+    required this.hasSupportDefenders,
+    required this.isJammed,
+    required this.jammingLevel,
+  });
+
+  final bool hasSupportDefenders;
+  final bool isJammed;
+  final int jammingLevel;
+
+  factory HexJammingData.fromMap(Map<String, dynamic> map) {
+    return HexJammingData(
+      hasSupportDefenders: map['hasSupportDefenders'] == true,
+      isJammed: map['isJammed'] == true,
+      jammingLevel: (map['jammingLevel'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class HexScoutIntelData {
+  const HexScoutIntelData({
+    required this.status,
+    this.minCount,
+    this.maxCount,
+    this.revealedCount,
+    this.errorMarginPercent,
+    this.composition,
+  });
+
+  final String status;
+  final int? minCount;
+  final int? maxCount;
+  final int? revealedCount;
+  final int? errorMarginPercent;
+  final List<Map<String, dynamic>>? composition;
+
+  factory HexScoutIntelData.fromMap(Map<String, dynamic> map) {
+    final compRaw = map['composition'];
+    List<Map<String, dynamic>>? composition;
+    if (compRaw is List) {
+      composition = compRaw.whereType<Map<String, dynamic>>().toList(growable: false);
+    }
+
+    return HexScoutIntelData(
+      status: (map['status'] as String?)?.toUpperCase() ?? 'UNKNOWN',
+      minCount: (map['minCount'] as num?)?.toInt(),
+      maxCount: (map['maxCount'] as num?)?.toInt(),
+      revealedCount: (map['revealedCount'] as num?)?.toInt(),
+      errorMarginPercent: (map['errorMarginPercent'] as num?)?.toInt(),
+      composition: composition,
+    );
+  }
+}
+
 class HexTile {
   const HexTile({
     required this.h3Index,
@@ -10,6 +65,10 @@ class HexTile {
     this.territoryName,
     this.color,
     this.backgroundBonusPercent,
+    this.jamming,
+    this.scoutIntel,
+    this.garrisonCount,
+    this.fogOfWar,
   });
 
   final String h3Index;
@@ -20,6 +79,10 @@ class HexTile {
   final String? territoryName;
   final String? color;
   final int? backgroundBonusPercent;
+  final HexJammingData? jamming;
+  final HexScoutIntelData? scoutIntel;
+  final int? garrisonCount;
+  final String? fogOfWar;
 
   HexTile copyWith({
     String? h3Index,
@@ -30,6 +93,10 @@ class HexTile {
     String? territoryName,
     String? color,
     int? backgroundBonusPercent,
+    HexJammingData? jamming,
+    HexScoutIntelData? scoutIntel,
+    int? garrisonCount,
+    String? fogOfWar,
   }) {
     return HexTile(
       h3Index: h3Index ?? this.h3Index,
@@ -40,6 +107,10 @@ class HexTile {
       territoryName: territoryName ?? this.territoryName,
       color: color ?? this.color,
       backgroundBonusPercent: backgroundBonusPercent ?? this.backgroundBonusPercent,
+      jamming: jamming ?? this.jamming,
+      scoutIntel: scoutIntel ?? this.scoutIntel,
+      garrisonCount: garrisonCount ?? this.garrisonCount,
+      fogOfWar: fogOfWar ?? this.fogOfWar,
     );
   }
 
@@ -72,14 +143,32 @@ class HexTile {
     final territory = payload['territory'] is Map<String, dynamic>
         ? payload['territory'] as Map<String, dynamic>
         : const <String, dynamic>{};
+
+    final jammingRaw = payload['jamming'];
+    final jamming = jammingRaw is Map<String, dynamic>
+        ? HexJammingData.fromMap(jammingRaw)
+        : null;
+
+    final scoutIntelRaw = payload['scoutIntel'];
+    final scoutIntel = scoutIntelRaw is Map<String, dynamic>
+        ? HexScoutIntelData.fromMap(scoutIntelRaw)
+        : null;
+
+    final garrisonCount = (payload['garrisonCount'] as num?)?.toInt();
+    final fogOfWar = _cleanString(payload['fogOfWar']);
+
     return HexTile(
       h3Index: h3Index,
       state: state,
       ownerName: _cleanString(payload['ownerName']),
-      hasGarrison: payload['garrison'] is Map<String, dynamic>,
+      hasGarrison: payload['garrison'] is Map<String, dynamic> || garrisonCount != null,
       isCenter: payload['isCenter'] == true,
       territoryName: _cleanString(territory['name']),
       backgroundBonusPercent: (payload['backgroundBonusPercent'] as num?)?.toInt(),
+      jamming: jamming,
+      scoutIntel: scoutIntel,
+      garrisonCount: garrisonCount,
+      fogOfWar: fogOfWar,
     );
   }
 

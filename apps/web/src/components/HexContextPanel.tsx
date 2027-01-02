@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { HexDetail, HexDetailOwnedPayload, SoldierType } from '../types/game';
 import { socketService } from '../services/socket';
-import { Shield, Send, Users, AlertTriangle, Crown, ArrowDownToLine, ArrowUpFromLine } from 'lucide-react';
+import { Shield, Send, Users, AlertTriangle, Crown, ArrowDownToLine, ArrowUpFromLine, Radio, Eye } from 'lucide-react';
 
 interface HexContextPanelProps {
   detail: HexDetail | null;
@@ -35,20 +35,54 @@ export const HexContextPanel: React.FC<HexContextPanelProps> = ({ detail, onClos
   }
 
   if (detail.state === 'ENEMY') {
+    const isJammed = detail.jamming?.hasSupportDefenders === true;
+    const jammingLevel = detail.jamming?.jammingLevel ?? 0;
+    const intel = detail.scoutIntel;
+
     return (
-      <div className="absolute right-4 top-20 w-80 bg-slate-900/95 backdrop-blur-md border border-red-500/40 rounded-xl p-4 shadow-2xl z-20">
+      <div className="absolute right-4 top-20 w-84 bg-slate-900/95 backdrop-blur-md border border-red-500/40 rounded-xl p-4 shadow-2xl z-20">
         <div className="flex justify-between items-center mb-3">
           <span className="text-xs uppercase font-bold text-red-400">Nepřátelské území</span>
           <button onClick={onClose} className="text-slate-400 hover:text-white">✕</button>
         </div>
         <h3 className="text-lg font-bold text-white mb-1">{detail.ownerName}</h3>
         <p className="text-xs font-mono text-slate-400 break-all mb-3">{detail.h3Index}</p>
-        <div className="bg-red-950/40 border border-red-800/50 p-3 rounded-lg mb-4 text-xs text-red-200">
-          Mlha války: <span className="font-semibold">{detail.fogOfWar}</span>
+
+        {/* Intelligence / Radar Jamming status */}
+        <div className={`p-3 rounded-lg mb-3 border text-xs ${
+          isJammed 
+            ? 'bg-amber-950/30 border-amber-800/50 text-amber-200' 
+            : 'bg-emerald-950/30 border-emerald-800/50 text-emerald-200'
+        }`}>
+          <div className="flex items-center gap-1.5 font-semibold mb-1">
+            {isJammed ? (
+              <>
+                <Radio className="w-3.5 h-3.5 text-amber-400" />
+                <span>Aktivní rušení radaru (Úroveň {jammingLevel})</span>
+              </>
+            ) : (
+              <>
+                <Eye className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Čistý signál (0 Support jednotek v obraně)</span>
+              </>
+            )}
+          </div>
+          <div className="text-slate-300 font-mono text-[13px] mt-1.5">
+            {!isJammed && detail.garrisonCount !== undefined ? (
+              <span className="text-emerald-300 font-bold">Přesná síla posádky: {detail.garrisonCount} vojáků</span>
+            ) : intel?.status === 'EXACT' && intel.revealedCount !== undefined ? (
+              <span className="text-emerald-300 font-bold">Odhalená síla: {intel.revealedCount} vojáků</span>
+            ) : intel?.status === 'ESTIMATE' && intel.minCount !== undefined && intel.maxCount !== undefined ? (
+              <span className="text-cyan-300 font-bold">Odhad posádky: {intel.minCount}–{intel.maxCount} vojáků (±{intel.errorMarginPercent ?? 15}%)</span>
+            ) : (
+              <span className="text-slate-400">{detail.fogOfWar}</span>
+            )}
+          </div>
         </div>
+
         <div className="p-3 bg-slate-800/80 rounded-lg text-xs text-amber-400 flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>Útok ani špionáž nelze provést z webu. Musíte přijít osobně s mobilní aplikací.</span>
+          <span>Útok ani aktivní špionáž nelze provést z webu. Musíte přijít osobně s mobilní aplikací.</span>
         </div>
       </div>
     );
@@ -121,164 +155,180 @@ export const HexContextPanel: React.FC<HexContextPanelProps> = ({ detail, onClos
           <div className="text-lg font-bold text-white mt-0.5">
             {owned.garrison.soldierCount}
           </div>
-          <div className="text-[10px] text-slate-400 mt-0.5">
-            ⚔️ {garrisonWarriors} • 📡 {garrisonSupports}
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            ⚔️ {garrisonWarriors} / 📡 {garrisonSupports}
           </div>
         </div>
 
         <div className="bg-slate-800/80 p-2.5 rounded-lg border border-slate-700">
           <div className="text-[10px] text-slate-400 uppercase flex items-center gap-1">
-            <Shield className="w-3 h-3 text-emerald-400" /> Bonus obrany
+            <Shield className="w-3 h-3 text-emerald-400" /> Obranný bonus
           </div>
           <div className="text-lg font-bold text-emerald-400 mt-0.5">
             +{owned.backgroundBonusPercent}%
           </div>
-          <div className="text-[10px] text-slate-400 mt-0.5">
-            Rezervy: ⚔️ {reserveWarriors} • 📡 {reserveSupports}
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            ze sousedních sektorů
           </div>
         </div>
       </div>
 
-      {/* Tabs: Posily (Deploy) / Stáhnout (Withdraw) */}
-      <div className="flex rounded-lg bg-slate-800/80 p-1 mb-3 border border-slate-700">
+      {/* Tabs for Remote Garrison Management */}
+      <div className="flex border-b border-slate-800 mb-3">
         <button
           onClick={() => setActiveTab('reinforce')}
-          className={`flex-1 py-1 px-2 text-xs font-semibold rounded-md transition flex items-center justify-center gap-1 ${
+          className={`flex-1 pb-2 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
             activeTab === 'reinforce'
-              ? 'bg-sky-600 text-white shadow'
-              : 'text-slate-400 hover:text-white'
+              ? 'text-sky-400 border-b-2 border-sky-400'
+              : 'text-slate-400 hover:text-slate-300'
           }`}
         >
-          <ArrowDownToLine className="w-3.5 h-3.5" />
-          Poslat posily
+          <ArrowDownToLine className="w-3.5 h-3.5" /> Poslat posily
         </button>
         <button
           onClick={() => setActiveTab('withdraw')}
-          className={`flex-1 py-1 px-2 text-xs font-semibold rounded-md transition flex items-center justify-center gap-1 ${
+          className={`flex-1 pb-2 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
             activeTab === 'withdraw'
-              ? 'bg-amber-600 text-white shadow'
-              : 'text-slate-400 hover:text-white'
+              ? 'text-sky-400 border-b-2 border-sky-400'
+              : 'text-slate-400 hover:text-slate-300'
           }`}
         >
-          <ArrowUpFromLine className="w-3.5 h-3.5" />
-          Stáhnout do rezerv
+          <ArrowUpFromLine className="w-3.5 h-3.5" /> Stáhnout do rezerv
         </button>
       </div>
 
-      {/* Tab Content */}
       {activeTab === 'reinforce' ? (
-        <div className="bg-slate-800/60 p-3 rounded-lg border border-slate-700">
-          <div className="flex items-center justify-between text-xs text-slate-300 mb-2">
-            <span>Dostupné rezervy:</span>
-            <div className="flex gap-2">
+        <div className="space-y-3">
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">Třída jednotky z rezerv</label>
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setDeployType('WARRIOR');
-                  setDeployCount(1);
-                }}
-                className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition ${
-                  deployType === 'WARRIOR' ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40' : 'text-slate-400 hover:text-white'
+                onClick={() => setDeployType('WARRIOR')}
+                className={`p-2 rounded-lg border text-xs font-semibold flex items-center justify-between transition-colors ${
+                  deployType === 'WARRIOR'
+                    ? 'bg-sky-500/20 border-sky-500 text-white'
+                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-300'
                 }`}
               >
-                ⚔️ {reserveWarriors}
+                <span>⚔️ Válečník</span>
+                <span className="text-[10px] opacity-80">{reserveWarriors}</span>
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setDeployType('SUPPORT');
-                  setDeployCount(1);
-                }}
-                className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition ${
-                  deployType === 'SUPPORT' ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40' : 'text-slate-400 hover:text-white'
+                onClick={() => setDeployType('SUPPORT')}
+                className={`p-2 rounded-lg border text-xs font-semibold flex items-center justify-between transition-colors ${
+                  deployType === 'SUPPORT'
+                    ? 'bg-sky-500/20 border-sky-500 text-white'
+                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-300'
                 }`}
               >
-                📡 {reserveSupports}
+                <span>📡 Support</span>
+                <span className="text-[10px] opacity-80">{reserveSupports}</span>
               </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 mb-3">
+          <div>
+            <div className="flex justify-between items-center text-[11px] text-slate-400 mb-1">
+              <span>Počet vojáků</span>
+              <span>Dostupno: {availableInReserve}</span>
+            </div>
             <input
               type="number"
-              min={1}
-              max={Math.max(1, availableInReserve)}
+              min="1"
+              max={availableInReserve}
               value={deployCount}
-              onChange={(e) => setDeployCount(Math.max(1, Math.min(availableInReserve || 1, parseInt(e.target.value) || 1)))}
-              className="w-20 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-sm text-white focus:outline-none focus:border-sky-500"
+              onChange={(e) => setDeployCount(Math.max(1, Math.min(availableInReserve, parseInt(e.target.value) || 0)))}
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-500"
             />
-            <button
-              onClick={handleSendReinforcements}
-              disabled={availableInReserve === 0}
-              className="flex-1 bg-sky-600 hover:bg-sky-500 disabled:bg-slate-700 disabled:text-slate-500 text-white text-xs font-semibold py-1.5 px-3 rounded transition flex items-center justify-center gap-1"
-            >
-              <Send className="w-3.5 h-3.5" />
-              Odeslat {deployType === 'WARRIOR' ? 'Válečníky' : 'Support'}
-            </button>
           </div>
 
+          {/* Outpost transmission choices */}
           {isOutpost && (
-            <label className="flex items-center gap-2 text-xs text-slate-400 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={sacrificeSupport}
-                onChange={(e) => setSacrificeSupport(e.target.checked)}
-                className="rounded bg-slate-900 border-slate-700 text-sky-500 focus:ring-0"
-              />
-              <span>Obětovat 1x Support (jinak 20% ztráta při přenosu)</span>
-            </label>
+            <div className="p-2.5 bg-slate-800/80 rounded-lg border border-slate-700 text-xs">
+              <div className="font-semibold text-slate-200 mb-1.5 flex items-center gap-1">
+                <span>Dálkový přesun na Outpost</span>
+              </div>
+              <label className="flex items-start gap-2 cursor-pointer text-slate-300 mb-1">
+                <input
+                  type="checkbox"
+                  checked={sacrificeSupport}
+                  onChange={(e) => setSacrificeSupport(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-700 text-sky-500 focus:ring-0 bg-slate-900"
+                />
+                <span>Obětovat 1 Support z rezerv pro beztrátový přenos (100 % vojáků dorazí).</span>
+              </label>
+              {!sacrificeSupport && (
+                <p className="text-[11px] text-amber-400 mt-1">
+                  Bez Support jednotky padne 20 % vojáků při tranzitu přes nepřátelské území.
+                </p>
+              )}
+            </div>
           )}
+
+          <button
+            onClick={handleSendReinforcements}
+            disabled={availableInReserve < deployCount || deployCount <= 0}
+            className="w-full py-2.5 bg-sky-500 hover:bg-sky-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-bold text-xs rounded-lg transition-colors flex items-center justify-center gap-1.5"
+          >
+            <Send className="w-3.5 h-3.5" /> Odeslat posily
+          </button>
         </div>
       ) : (
-        <div className="bg-slate-800/60 p-3 rounded-lg border border-slate-700">
-          <div className="flex items-center justify-between text-xs text-slate-300 mb-2">
-            <span>Jednotky v posádce:</span>
-            <div className="flex gap-2">
+        <div className="space-y-3">
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">Třída jednotky z posádky</label>
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setWithdrawType('WARRIOR');
-                  setWithdrawCount(1);
-                }}
-                className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition ${
-                  withdrawType === 'WARRIOR' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'text-slate-400 hover:text-white'
+                onClick={() => setWithdrawType('WARRIOR')}
+                className={`p-2 rounded-lg border text-xs font-semibold flex items-center justify-between transition-colors ${
+                  withdrawType === 'WARRIOR'
+                    ? 'bg-sky-500/20 border-sky-500 text-white'
+                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-300'
                 }`}
               >
-                ⚔️ {garrisonWarriors}
+                <span>⚔️ Válečník</span>
+                <span className="text-[10px] opacity-80">{garrisonWarriors}</span>
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setWithdrawType('SUPPORT');
-                  setWithdrawCount(1);
-                }}
-                className={`px-1.5 py-0.5 rounded text-[11px] font-semibold transition ${
-                  withdrawType === 'SUPPORT' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'text-slate-400 hover:text-white'
+                onClick={() => setWithdrawType('SUPPORT')}
+                className={`p-2 rounded-lg border text-xs font-semibold flex items-center justify-between transition-colors ${
+                  withdrawType === 'SUPPORT'
+                    ? 'bg-sky-500/20 border-sky-500 text-white'
+                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-300'
                 }`}
               >
-                📡 {garrisonSupports}
+                <span>📡 Support</span>
+                <span className="text-[10px] opacity-80">{garrisonSupports}</span>
               </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div>
+            <div className="flex justify-between items-center text-[11px] text-slate-400 mb-1">
+              <span>Počet vojáků ke stažení</span>
+              <span>V posádce: {availableInGarrison}</span>
+            </div>
             <input
               type="number"
-              min={1}
-              max={Math.max(1, availableInGarrison)}
+              min="1"
+              max={availableInGarrison}
               value={withdrawCount}
-              onChange={(e) => setWithdrawCount(Math.max(1, Math.min(availableInGarrison || 1, parseInt(e.target.value) || 1)))}
-              className="w-20 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-sm text-white focus:outline-none focus:border-amber-500"
+              onChange={(e) => setWithdrawCount(Math.max(1, Math.min(availableInGarrison, parseInt(e.target.value) || 0)))}
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-500"
             />
-            <button
-              onClick={handleWithdrawGarrison}
-              disabled={availableInGarrison === 0}
-              className="flex-1 bg-amber-600 hover:bg-amber-500 disabled:bg-slate-700 disabled:text-slate-500 text-white text-xs font-semibold py-1.5 px-3 rounded transition flex items-center justify-center gap-1"
-            >
-              <ArrowUpFromLine className="w-3.5 h-3.5" />
-              Stáhnout do rezerv
-            </button>
           </div>
+
+          <button
+            onClick={handleWithdrawGarrison}
+            disabled={availableInGarrison < withdrawCount || withdrawCount <= 0}
+            className="w-full py-2.5 bg-slate-700 hover:bg-slate-600 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs rounded-lg transition-colors flex items-center justify-center gap-1.5"
+          >
+            <ArrowUpFromLine className="w-3.5 h-3.5" /> Stáhnout do rezerv
+          </button>
         </div>
       )}
     </div>

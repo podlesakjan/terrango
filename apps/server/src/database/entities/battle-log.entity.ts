@@ -16,7 +16,7 @@ export class BattleLogEntity {
   h3Index!: string;
 
   @Column('text')
-  result!: 'VICTORY' | 'DEFEAT' | 'SUCCESS' | 'JAMMED';
+  result!: 'VICTORY' | 'DEFEAT' | 'SUCCESS' | 'JAMMED' | 'ESTIMATE' | 'EXACT';
 
   @Column('integer', { nullable: true })
   myDead!: number | null;
@@ -29,6 +29,21 @@ export class BattleLogEntity {
 
   @Column('integer', { nullable: true })
   revealedCount!: number | null;
+
+  @Column('integer', { nullable: true })
+  minCount!: number | null;
+
+  @Column('integer', { nullable: true })
+  maxCount!: number | null;
+
+  @Column('integer', { nullable: true })
+  errorMarginPercent!: number | null;
+
+  @Column('integer', { nullable: true })
+  burnedSupportCount!: number | null;
+
+  @Column('jsonb', { nullable: true })
+  revealedComposition!: Array<{ type: string; count: number }> | null;
 
   @Column('timestamp', { default: () => 'CURRENT_TIMESTAMP' })
   timestamp!: Date;

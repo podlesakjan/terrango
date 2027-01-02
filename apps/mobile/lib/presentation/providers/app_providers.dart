@@ -124,9 +124,7 @@ final backgroundTrackingEnabledProvider =
     });
 
 final armyOverviewProvider =
-    StateNotifierProvider<ArmyOverviewNotifier, AsyncValue<ArmyOverview>>((
-      ref,
-    ) {
+    StateNotifierProvider<ArmyOverviewNotifier, AsyncValue<ArmyOverview>>((ref) {
       return ArmyOverviewNotifier(
         api: ref.watch(gameApiDataSourceProvider),
         controller: ref.watch(gameSocketEventControllerProvider),
@@ -134,24 +132,20 @@ final armyOverviewProvider =
     });
 
 final territoryListProvider =
-    StateNotifierProvider<TerritoryListNotifier, AsyncValue<Map<String, dynamic>>>(
-      (ref) {
-        return TerritoryListNotifier(
-          api: ref.watch(gameApiDataSourceProvider),
-          controller: ref.watch(gameSocketEventControllerProvider),
-        );
-      },
-    );
+    StateNotifierProvider<TerritoryListNotifier, AsyncValue<Map<String, dynamic>>>((ref) {
+      return TerritoryListNotifier(
+        api: ref.watch(gameApiDataSourceProvider),
+        controller: ref.watch(gameSocketEventControllerProvider),
+      );
+    });
 
 final battleLogsProvider =
-    StateNotifierProvider<BattleLogsNotifier, AsyncValue<List<Map<String, dynamic>>>>(
-      (ref) {
-        return BattleLogsNotifier(
-          api: ref.watch(gameApiDataSourceProvider),
-          controller: ref.watch(gameSocketEventControllerProvider),
-        );
-      },
-    );
+    StateNotifierProvider<BattleLogsNotifier, AsyncValue<List<Map<String, dynamic>>>>((ref) {
+      return BattleLogsNotifier(
+        api: ref.watch(gameApiDataSourceProvider),
+        controller: ref.watch(gameSocketEventControllerProvider),
+      );
+    });
 
 final profileProvider =
     StateNotifierProvider<ProfileNotifier, AsyncValue<Map<String, dynamic>>>((ref) {
@@ -298,7 +292,7 @@ class BattleLogsNotifier
   }) : super(const AsyncValue.loading()) {
     _socketSubscription = controller.events.listen((event) {
       final name = event['event'] as String?;
-      if (name == 'battle_result') {
+      if (name == 'battle_result' || name == 'scout_result') {
         unawaited(refresh());
       }
     });
@@ -460,8 +454,11 @@ class GameSocketEventController {
     socket.emit('send_reinforcements', payload);
   }
 
-  void sendScoutHex(String targetH3Index) {
-    socket.emit('scout_hex', {'targetH3Index': targetH3Index});
+  void sendScoutHex(String targetH3Index, {int supportCount = 1}) {
+    socket.emit('scout_hex', {
+      'targetH3Index': targetH3Index,
+      'supportCount': supportCount,
+    });
   }
 
   void sendAttackHex({

@@ -36,6 +36,21 @@ export interface HexDetailOwnedPayload {
   reserve: SoldierBucket[];
 }
 
+export interface HexJammingInfo {
+  hasSupportDefenders: boolean;
+  isJammed: boolean;
+  jammingLevel: number;
+}
+
+export interface HexScoutIntel {
+  status: 'ESTIMATE' | 'EXACT' | 'SUCCESS' | 'JAMMED';
+  minCount?: number;
+  maxCount?: number;
+  revealedCount?: number;
+  errorMarginPercent?: number;
+  composition?: SoldierBucket[];
+}
+
 export interface HexDetailEnemyPayload {
   state: 'ENEMY';
   h3Index: string;
@@ -43,6 +58,9 @@ export interface HexDetailEnemyPayload {
   canAttack: boolean;
   canScout: boolean;
   fogOfWar: string;
+  garrisonCount?: number;
+  jamming?: HexJammingInfo;
+  scoutIntel?: HexScoutIntel;
 }
 
 export interface HexDetailFreePayload {

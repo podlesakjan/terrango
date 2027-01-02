@@ -25,13 +25,14 @@ import {
   BattleLogEntry,
   BattleResult,
   BattleResultPayload,
-  COUNTER_SCOUT_REQUIRED_SUPPORT,
   ENEMY_COLOR,
   GarrisonAction,
   H3_RESOLUTION,
   HOME_COLOR,
   HexDetailPayload,
+  HexJammingInfo,
   HexRecord,
+  JAMMING_LEVELS,
   LOCATION_TTL_MS,
   MapHexagonView,
   MAX_SPEED_KMH,
@@ -39,6 +40,7 @@ import {
   PendingBattle,
   RecruitResultPayload,
   SCOUT_COST_SUPPORT,
+  ScoutLogEntry,
   ScoutResultPayload,
   ScoutStatus,
   SoldierBucket,
@@ -129,7 +131,12 @@ export class GameService implements OnModuleInit {
         ...(log.type === 'ATTACK'
           ? { myDead: log.myDead ?? 0, mySurvivors: log.mySurvivors ?? 0 }
           : {
+              burnedSupportCount: log.burnedSupportCount ?? undefined,
+              errorMarginPercent: log.errorMarginPercent ?? undefined,
+              maxCount: log.maxCount ?? undefined,
+              minCount: log.minCount ?? undefined,
               revealedBs: log.revealedBs ?? 0,
+              revealedComposition: (log.revealedComposition as SoldierBucket[]) ?? undefined,
               revealedCount: log.revealedCount ?? log.revealedBs ?? 0,
             }),
       } as BattleLogEntry);
@@ -238,54 +245,47 @@ export class GameService implements OnModuleInit {
     };
   }
 
-  resumeSession(
-    userId: string,
-    lastSyncTimestamp: unknown,
-    visibleH3Indexes: string[],
-  ) {
-    const lastSync = this.parseTimestamp(
-      this.requireString(lastSyncTimestamp, 'lastSyncTimestamp'),
-      'lastSyncTimestamp',
-    );
-    const changedVisibleHexes = this.normalizeVisibleH3Indexes(
-      visibleH3Indexes,
-    ).filter((h3Index) => {
-      const hex = this.hexes.get(h3Index);
-      return hex ? this.parseTimestamp(hex.changedAt, 'changedAt') > lastSync : false;
-    });
+  resumeSession(userId: string, lastSyncTimestamp: unknown, visibleH3Indexes: string[]) {
+    const parsedTimestamp =
+      typeof lastSyncTimestamp === 'string'
+        ? this.parseTimestamp(lastSyncTimestamp, 'lastSyncTimestamp')
+        : 0;
 
-    return this.getMapSnapshot(userId, changedVisibleHexes);
+    const changedHexes = this.normalizeVisibleH3Indexes(visibleH3Indexes)
+      .map((h3Index) => this.hexes.get(h3Index))
+      .filter((hex): hex is HexRecord => Boolean(hex))
+      .filter((hex) => this.parseTimestamp(hex.changedAt, 'changedAt') >= parsedTimestamp)
+      .map((hex) => this.buildMapHexagonView(userId, hex.h3Index));
+
+    return {
+      hexagons: changedHexes,
+    };
   }
 
   async establishTerritory(userId: string, body: Record<string, unknown>) {
-    const player = this.getUserOrThrow(userId);
     const h3Index = this.requireH3Index(body.h3Index, 'h3Index');
-    const name = this.requireTerritoryName(body.name);
-
-    if (this.getOwnedHexes(userId).length > 0) {
-      throw new BadRequestException('The player has already established a home base.');
-    }
-
+    const name = this.requireString(body.name, 'name');
     const hex = this.ensureHexRecord(h3Index);
-    if (hex.ownerId) {
-      throw new BadRequestException('The selected hexagon is already occupied.');
+
+    if (hex.ownerId && hex.ownerId !== userId) {
+      throw new BadRequestException('The selected hexagon is already occupied by another player.');
     }
 
-    hex.ownerId = userId;
-    hex.territoryId = null;
-    this.touchHex(h3Index);
+    const player = this.getUserOrThrow(userId);
+    const existingTerritories = this.getPlayerTerritories(userId);
+    if (existingTerritories.length > 0) {
+      throw new BadRequestException('A territory has already been established.');
+    }
+
     player.homeCenterH3Index = h3Index;
     player.stats.hexesClaimed += 1;
+    this.reconcilePlayerTerritories(userId, { name });
+    this.touchHex(h3Index);
 
-    this.reconcilePlayerTerritories(userId);
-    const homeTerritory = this.getHomeTerritory(userId);
-    if (!homeTerritory) {
-      throw new BadRequestException('Failed to establish the home territory.');
+    const territory = this.getHomeTerritory(userId);
+    if (!territory) {
+      throw new NotFoundException('Home territory could not be created.');
     }
-
-    homeTerritory.name = name;
-    homeTerritory.centerH3Index = h3Index;
-    homeTerritory.updatedAt = this.nowIso();
 
     this.emitMapChanged([h3Index]);
     this.emitHexDetailUpdate(userId, h3Index);
@@ -294,62 +294,57 @@ export class GameService implements OnModuleInit {
 
     return {
       status: 'success',
-      territoryId: homeTerritory.id,
+      territoryId: territory.id,
     };
   }
 
   async occupyHex(userId: string, body: Record<string, unknown>) {
-    const player = this.getUserOrThrow(userId);
-    if (!this.getHomeTerritory(userId)) {
-      throw new BadRequestException('Establish a home territory before occupying more hexagons.');
-    }
-
     const h3Index = this.requireH3Index(body.h3Index, 'h3Index');
     const latitude = this.requireNumber(body.latitude, 'latitude');
     const longitude = this.requireNumber(body.longitude, 'longitude');
+    const territoryName = this.optionalString(body.territoryName);
     const garrisonComposition = this.requireCompositionArray(
       body.garrisonComposition,
       'garrisonComposition',
       { minItems: 1 },
     );
-    const territoryName = this.optionalTerritoryName(body.territoryName);
 
     this.assertCoordinatesInHex(latitude, longitude, h3Index);
-    player.lastLocation = {
-      h3Index,
-      isMocked: false,
-      latitude,
-      longitude,
-      updatedAt: this.nowIso(),
-    };
+    this.assertPlayerStandingInHex(userId, h3Index);
 
     const hex = this.ensureHexRecord(h3Index);
     if (hex.ownerId) {
-      throw new BadRequestException('The selected hexagon is not free.');
+      throw new BadRequestException('Only free hexagons can be occupied.');
     }
 
-    // Validate composition exists in reserves and copy for removal
-    const toGarrison = this.requireReserveComposition(userId, garrisonComposition, 'garrisonComposition');
-
-    const createsNewTerritory = !this.getNeighborIndexes(h3Index).some(
-      (neighbor) => this.hexes.get(neighbor)?.ownerId === userId,
+    const player = this.getUserOrThrow(userId);
+    const toOccupy = this.requireReserveComposition(
+      userId,
+      garrisonComposition,
+      'garrisonComposition',
     );
+
+    this.removeFromReserveComposition(userId, toOccupy);
 
     hex.ownerId = userId;
-    hex.territoryId = null;
-    this.addToGarrisonComposition(h3Index, toGarrison);
-    this.removeFromReserveComposition(userId, toGarrison);
+    hex.garrisonComposition = toOccupy;
     this.touchHex(h3Index);
 
-    player.stats.hexesClaimed += 1;
-    this.reconcilePlayerTerritories(
-      userId,
-      createsNewTerritory ? { createdHex: h3Index, name: territoryName ?? undefined } : undefined,
+    const neighbors = this.getNeighborIndexes(h3Index);
+    const connectsToExisting = neighbors.some(
+      (neighbor) => this.hexes.get(neighbor)?.ownerId === userId,
     );
+    const createsNewTerritory = !connectsToExisting;
+
+    player.stats.hexesClaimed += 1;
+    this.reconcilePlayerTerritories(userId, {
+      createdHex: h3Index,
+      name: territoryName ?? undefined,
+    });
 
     const territory = this.getTerritoryForHex(h3Index);
     if (!territory) {
-      throw new BadRequestException('Failed to assign the occupied hex to a territory.');
+      throw new NotFoundException('Failed to resolve territory for occupied hex.');
     }
 
     this.emitMapChanged([h3Index]);
@@ -449,17 +444,24 @@ export class GameService implements OnModuleInit {
     body: Record<string, unknown>,
   ) {
     const territory = this.getOwnedTerritoryOrThrow(userId, territoryId);
-    territory.name = this.requireTerritoryName(body.name);
+    const name = this.requireString(body.name, 'name');
+
+    territory.name = name;
     territory.updatedAt = this.nowIso();
 
     this.emitTerritoryUpdate(userId);
+    for (const h3Index of territory.hexIndexes) {
+      this.emitHexDetailUpdate(userId, h3Index);
+    }
     await this.persistPlayerState(userId);
+
     return { status: 'success' };
   }
 
   getBattleLogs(userId: string): BattleLogEntry[] {
-    const logs = this.battleLogs.get(userId) ?? [];
-    return [...logs].sort((left, right) => right.timestamp.localeCompare(left.timestamp));
+    return [...(this.battleLogs.get(userId) ?? [])].sort((left, right) =>
+      right.timestamp.localeCompare(left.timestamp),
+    );
   }
 
   getProfile(userId: string) {
@@ -468,7 +470,7 @@ export class GameService implements OnModuleInit {
       email: player.email,
       nickname: player.nickname,
       stats: {
-        biggestBattleBs: player.stats.biggestBattleBs,
+        biggestBattleUnits: player.stats.biggestBattleBs,
         hexesClaimed: player.stats.hexesClaimed,
         scannedDevices: player.stats.scannedDevices,
       },
@@ -558,7 +560,7 @@ export class GameService implements OnModuleInit {
     player.stats.scannedDevices += 1;
     await this.bluetoothScanRepository.recordScan(userId, bluetoothId);
 
-    // Determine unit type deterministically based on Bluetooth ID parity
+    // Determine unit type deterministically based on Bluetooth ID (1:5 ratio -> 16.7% SUPPORT, 83.3% WARRIOR)
     const soldierType = this.determineSoldierTypeFromBluetoothId(bluetoothId);
 
     // Find or create bucket in reserves and increment count
@@ -637,47 +639,31 @@ export class GameService implements OnModuleInit {
     if (territory.type === 'OUTPOST') {
       if (burnSupportCount && burnSupportCount > 0) {
         // Player sacrifices 1 (or requested amount of) Support unit to bypass 20% loss.
-        // Support unit must be available in reserves and outside of what is being moved.
         const reserves = this.playerArmies.get(userId) ?? [];
-        const supportInReserve = reserves.find((b) => b.type === 'SUPPORT')?.count ?? 0;
-        const supportInMove = toMove.find((b) => b.type === 'SUPPORT')?.count ?? 0;
-        const availableSupport = supportInReserve - supportInMove;
-
-        if (availableSupport < burnSupportCount) {
+        const availableSupport = reserves.find((b) => b.type === 'SUPPORT')?.count ?? 0;
+        const movingSupport = toMove.find((b) => b.type === 'SUPPORT')?.count ?? 0;
+        if (availableSupport - movingSupport < burnSupportCount) {
           throw new BadRequestException(
-            'Insufficient Support units available for the outpost transmission sacrifice.',
+            'Not enough SUPPORT units in reserve to burn for zero-loss transfer.',
           );
         }
-
         burnedSupportCount = burnSupportCount;
         movedComposition.push(...toMove);
       } else {
-        // 20% transmission tax across moving units
-        const totalMoving = this.sumCompositionCount(toMove);
-        const totalLosses = Math.ceil(totalMoving * OUTPOST_TRANSMISSION_TAX);
-        let remainingLossesToAssign = totalLosses;
-
-        for (let i = 0; i < toMove.length; i++) {
-          const bucket = toMove[i];
-          const isLast = i === toMove.length - 1;
-          const bucketLoss = isLast
-            ? Math.min(bucket.count, remainingLossesToAssign)
-            : Math.min(bucket.count, Math.round((bucket.count / totalMoving) * totalLosses));
-
-          const actualLoss = Math.min(remainingLossesToAssign, bucketLoss);
-          remainingLossesToAssign -= actualLoss;
-          const movedCount = bucket.count - actualLoss;
-
-          if (movedCount > 0) {
+        // Apply 20% transmission tax
+        for (const bucket of toMove) {
+          const loss = Math.floor(bucket.count * OUTPOST_TRANSMISSION_TAX);
+          const survived = bucket.count - loss;
+          if (survived > 0) {
             movedComposition.push({
               type: bucket.type,
-              count: movedCount,
+              count: survived,
             });
           }
-          if (actualLoss > 0) {
+          if (loss > 0) {
             lostComposition.push({
               type: bucket.type,
-              count: actualLoss,
+              count: loss,
             });
           }
         }
@@ -716,8 +702,41 @@ export class GameService implements OnModuleInit {
     };
   }
 
+  calculateHexJamming(hex: HexRecord): HexJammingInfo {
+    const totalGarrison = this.sumCompositionCount(hex.garrisonComposition);
+    const supportGarrison = hex.garrisonComposition.find((b) => b.type === 'SUPPORT')?.count ?? 0;
+
+    if (totalGarrison <= 0 || supportGarrison <= 0) {
+      return {
+        hasSupportDefenders: false,
+        isJammed: false,
+        jammingLevel: 0,
+      };
+    }
+
+    const ratio = supportGarrison / totalGarrison;
+    let level = 1;
+    for (const threshold of JAMMING_LEVELS) {
+      if (ratio >= threshold.minRatio) {
+        level = threshold.level;
+      }
+    }
+
+    return {
+      hasSupportDefenders: true,
+      isJammed: level > 0,
+      jammingLevel: level,
+    };
+  }
+
+  private calculateJammingErrorPercent(level: number): number {
+    const match = JAMMING_LEVELS.find((l) => l.level === level);
+    return match ? match.errorPercent : 0;
+  }
+
   async scoutHex(userId: string, body: Record<string, unknown>) {
     const targetH3Index = this.requireH3Index(body.targetH3Index, 'targetH3Index');
+    const requestedSupportCount = this.optionalPositiveInteger(body.supportCount) ?? SCOUT_COST_SUPPORT;
     const hex = this.ensureHexRecord(targetH3Index);
 
     if (!hex.ownerId) {
@@ -732,38 +751,70 @@ export class GameService implements OnModuleInit {
 
     this.assertPlayerStandingInHex(userId, targetH3Index);
 
-    // Consume 1 Support unit from attacker's reserves
+    // Consume requested Support units from attacker's reserves
     const reserves = this.playerArmies.get(userId) ?? [];
     const supportBucket = reserves.find((b) => b.type === 'SUPPORT');
-    if (!supportBucket || supportBucket.count < SCOUT_COST_SUPPORT) {
-      throw new BadRequestException('No SUPPORT unit available in reserve to conduct scouting.');
+    if (!supportBucket || supportBucket.count < requestedSupportCount) {
+      throw new BadRequestException('Not enough SUPPORT units in reserve to conduct scouting.');
     }
-    supportBucket.count -= SCOUT_COST_SUPPORT;
+    supportBucket.count -= requestedSupportCount;
     if (supportBucket.count <= 0) {
       const idx = reserves.indexOf(supportBucket);
       if (idx >= 0) reserves.splice(idx, 1);
     }
 
-    // Jamming check: Defender jams if garrison has >= 5 SUPPORT units
-    const defenderSupportCount = hex.garrisonComposition.find(
-      (b) => b.type === 'SUPPORT',
-    )?.count ?? 0;
-    const isJammed = defenderSupportCount >= COUNTER_SCOUT_REQUIRED_SUPPORT;
-
+    const jammingInfo = this.calculateHexJamming(hex);
     const actualSoldierCount = this.sumCompositionCount(hex.garrisonComposition);
-    const revealedCount = isJammed ? 0 : actualSoldierCount;
-    const status: ScoutStatus = isJammed ? 'JAMMED' : 'SUCCESS';
+
+    // Effective jamming calculation: 1 deployed Support cancels 1 jamming level
+    const effectiveJammingLevel = Math.max(0, jammingInfo.jammingLevel - requestedSupportCount);
+    const isExact = effectiveJammingLevel === 0;
+    const errorMarginPercent = this.calculateJammingErrorPercent(effectiveJammingLevel);
+
+    let minCount: number | undefined;
+    let maxCount: number | undefined;
+    let revealedCount = actualSoldierCount;
+    let composition: SoldierBucket[] | undefined;
+
+    if (!isExact) {
+      const delta = Math.round(actualSoldierCount * (errorMarginPercent / 100));
+      minCount = Math.max(1, actualSoldierCount - delta);
+      maxCount = actualSoldierCount + delta;
+      revealedCount = 0; // Not exact
+    } else if (requestedSupportCount > jammingInfo.jammingLevel) {
+      // Overmatching bonus: reveal exact garrison composition
+      composition = hex.garrisonComposition.map((b) => ({ type: b.type, count: b.count }));
+    }
+
+    const status: ScoutStatus = isExact ? 'EXACT' : 'ESTIMATE';
 
     const payload: ScoutResultPayload = {
-      revealedBs: revealedCount, // kept for backward compatibility
+      burnedSupportCount: requestedSupportCount,
+      composition,
+      effectiveJammingLevel,
+      errorMarginPercent,
+      maxCount,
+      minCount,
+      revealedBs: isExact ? actualSoldierCount : undefined,
       revealedCount,
       status,
       targetH3Index,
     };
 
-    this.recordScoutLog(userId, targetH3Index, status, revealedCount);
+    this.recordScoutLog(
+      userId,
+      targetH3Index,
+      status,
+      revealedCount,
+      requestedSupportCount,
+      minCount,
+      maxCount,
+      errorMarginPercent,
+      composition,
+    );
     this.emitUserEvent(userId, 'scout_result', payload);
     this.emitArmyUpdate(userId);
+    this.emitHexDetailUpdate(userId, targetH3Index);
     await this.persistPlayerState(userId);
 
     return payload;
@@ -837,6 +888,8 @@ export class GameService implements OnModuleInit {
 
   getTerritoryUpdate(userId: string): TerritoryUpdatePayload {
     const home = this.getHomeTerritory(userId);
+    const outposts = this.getOutpostTerritories(userId);
+
     return {
       home: home
         ? {
@@ -845,13 +898,11 @@ export class GameService implements OnModuleInit {
             id: home.id,
           }
         : null,
-      outposts: this.getOutpostTerritories(userId)
-        .map((territory) => ({
-          hexCount: territory.hexIndexes.size,
-          id: territory.id,
-          name: territory.name,
-        }))
-        .sort((left, right) => left.name.localeCompare(right.name)),
+      outposts: outposts.map((territory) => ({
+        hexCount: territory.hexIndexes.size,
+        id: territory.id,
+        name: territory.name,
+      })),
     };
   }
 
@@ -859,7 +910,7 @@ export class GameService implements OnModuleInit {
     const hex = this.hexes.get(h3Index);
     if (!hex?.ownerId) {
       return {
-        canOccupy: true,
+        canOccupy: this.isPlayerStandingInHex(userId, h3Index),
         h3Index,
         state: 'FREE',
       };
@@ -899,13 +950,60 @@ export class GameService implements OnModuleInit {
       (bucket) => bucket.type === 'SUPPORT' && bucket.count >= SCOUT_COST_SUPPORT,
     );
     const reserveCount = this.sumCompositionCount(reserveComposition);
+    const jammingInfo = this.calculateHexJamming(hex);
+    const actualGarrisonCount = this.sumCompositionCount(hex.garrisonComposition);
+
+    // Look for recent scout log from this user on this hex
+    const userLogs = this.battleLogs.get(userId) ?? [];
+    const lastScout = userLogs
+      .filter((l): l is ScoutLogEntry => l.type === 'SCOUT' && l.h3Index === h3Index)
+      .sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0];
+
+    const canAttack = this.isPlayerStandingInHex(userId, h3Index) && reserveCount > 0;
+    const canScout = this.isPlayerStandingInHex(userId, h3Index) && reserveSupports;
+
+    // If 0 Support defenders, exact garrison count is visible for free
+    if (!jammingInfo.hasSupportDefenders) {
+      return {
+        canAttack,
+        canScout,
+        fogOfWar: `${actualGarrisonCount} soldiers (no jamming)`,
+        garrisonCount: actualGarrisonCount,
+        h3Index,
+        jamming: jammingInfo,
+        ownerName: owner.nickname,
+        state: 'ENEMY',
+      };
+    }
+
+    // Hex is jammed: check if user already scouted it
+    let scoutIntel: HexDetailEnemyPayload['scoutIntel'];
+    let fogOfWar = `??? soldiers (Jamming Level ${jammingInfo.jammingLevel})`;
+
+    if (lastScout) {
+      scoutIntel = {
+        composition: lastScout.revealedComposition,
+        errorMarginPercent: lastScout.errorMarginPercent,
+        maxCount: lastScout.maxCount,
+        minCount: lastScout.minCount,
+        revealedCount: lastScout.revealedCount,
+        status: lastScout.result,
+      };
+      if (lastScout.result === 'EXACT') {
+        fogOfWar = `${lastScout.revealedCount} soldiers`;
+      } else if (lastScout.minCount !== undefined && lastScout.maxCount !== undefined) {
+        fogOfWar = `~${lastScout.minCount}–${lastScout.maxCount} soldiers (±${lastScout.errorMarginPercent ?? 15}%)`;
+      }
+    }
 
     return {
-      canAttack: this.isPlayerStandingInHex(userId, h3Index) && reserveCount > 0,
-      canScout: this.isPlayerStandingInHex(userId, h3Index) && reserveSupports,
-      fogOfWar: '??? soldiers',
+      canAttack,
+      canScout,
+      fogOfWar,
       h3Index,
+      jamming: jammingInfo,
       ownerName: owner.nickname,
+      scoutIntel,
       state: 'ENEMY',
     };
   }
@@ -1063,6 +1161,11 @@ export class GameService implements OnModuleInit {
       mySurvivors: log.type === 'ATTACK' ? log.mySurvivors : null,
       revealedBs: log.type === 'SCOUT' ? log.revealedCount : null,
       revealedCount: log.type === 'SCOUT' ? log.revealedCount : null,
+      minCount: log.type === 'SCOUT' ? (log.minCount ?? null) : null,
+      maxCount: log.type === 'SCOUT' ? (log.maxCount ?? null) : null,
+      errorMarginPercent: log.type === 'SCOUT' ? (log.errorMarginPercent ?? null) : null,
+      burnedSupportCount: log.type === 'SCOUT' ? (log.burnedSupportCount ?? null) : null,
+      revealedComposition: log.type === 'SCOUT' ? (log.revealedComposition ?? null) : null,
       timestamp: new Date(log.timestamp),
     }));
 
@@ -1159,24 +1262,21 @@ export class GameService implements OnModuleInit {
         mySurvivors: [],
         result: 'DEFEAT',
       } satisfies BattleResultPayload);
-
-      this.emitTerritoryUpdate(attacker.id);
-      this.emitTerritoryUpdate(defender.id);
     } else {
-      // Defender survives
-      const remainingDefenderPower = Math.max(
-        1,
-        Math.ceil((defenderEffectivePower - attackerTotalCount) / defenseMultiplier),
+      // Defender holds
+      const remainingDefenderPower = Math.max(1, defenderEffectivePower - attackerTotalCount);
+      const defenderSurvivingCount = Math.min(
+        defenderBaseCount,
+        Math.max(1, Math.round(remainingDefenderPower / defenseMultiplier)),
       );
       const defenderSurvivorComposition = this.projectSurvivorsComposition(
         defenderComposition,
-        remainingDefenderPower,
+        defenderSurvivingCount,
       );
       const defenderSurvivorCount = this.sumCompositionCount(defenderSurvivorComposition);
       const defenderDeadCount = defenderBaseCount - defenderSurvivorCount;
       const attackerDeadCount = attackerTotalCount;
 
-      // Replace garrison with survivors
       targetHex.garrisonComposition = defenderSurvivorComposition;
       this.touchHex(battle.targetH3Index);
 
@@ -1291,13 +1391,23 @@ export class GameService implements OnModuleInit {
     h3Index: string,
     result: ScoutStatus,
     revealedCount: number,
+    burnedSupportCount?: number,
+    minCount?: number,
+    maxCount?: number,
+    errorMarginPercent?: number,
+    revealedComposition?: SoldierBucket[],
   ): void {
     const logs = this.battleLogs.get(userId) ?? [];
     logs.push({
+      burnedSupportCount,
+      errorMarginPercent,
       h3Index,
       id: randomUUID(),
+      maxCount,
+      minCount,
       result,
       revealedBs: revealedCount,
+      revealedComposition,
       revealedCount,
       timestamp: this.nowIso(),
       type: 'SCOUT',
@@ -1410,72 +1520,64 @@ export class GameService implements OnModuleInit {
         }
       }
 
-      component.sort((left, right) => left.localeCompare(right));
       components.push(component);
     }
 
-    return components.sort(
-      (left, right) => right.length - left.length || left[0].localeCompare(right[0]),
-    );
+    return components;
   }
 
-  private chooseRepresentativeHex(h3Indexes: string[]): string {
-    return [...h3Indexes].sort((left, right) => left.localeCompare(right))[0];
+  private chooseRepresentativeHex(hexIndexes: string[]): string {
+    return [...hexIndexes].sort((left, right) => left.localeCompare(right))[0];
   }
 
   private getNeighborIndexes(h3Index: string): string[] {
-    return gridDisk(h3Index, 1).filter((candidate) => candidate !== h3Index);
-  }
-
-  private getHomeTerritory(userId: string): TerritoryRecord | null {
-    return (
-      this.getPlayerTerritories(userId).find((territory) => territory.type === 'HOME') ??
-      null
-    );
-  }
-
-  private getOutpostTerritories(userId: string): TerritoryRecord[] {
-    return this.getPlayerTerritories(userId)
-      .filter((territory) => territory.type === 'OUTPOST')
-      .sort((left, right) => left.name.localeCompare(right.name));
-  }
-
-  private getOwnedHexes(userId: string): HexRecord[] {
-    return [...this.hexes.values()]
-      .filter((hex) => hex.ownerId === userId)
-      .sort((left, right) => left.h3Index.localeCompare(right.h3Index));
+    return gridDisk(h3Index, 1).filter((neighbor) => neighbor !== h3Index);
   }
 
   private getOwnedHexOrThrow(userId: string, h3Index: string): HexRecord {
-    const hex = this.ensureHexRecord(h3Index);
-    if (hex.ownerId !== userId) {
-      throw new BadRequestException('The selected hexagon does not belong to the player.');
+    const hex = this.hexes.get(h3Index);
+    if (!hex || hex.ownerId !== userId) {
+      throw new BadRequestException('The hexagon is not owned by the current player.');
     }
 
     return hex;
   }
 
-  private getOwnedTerritoryOrThrow(
-    userId: string,
-    territoryId: string,
-  ): TerritoryRecord {
+  private getOwnedTerritoryOrThrow(userId: string, territoryId: string): TerritoryRecord {
     const territory = this.territories.get(territoryId);
     if (!territory || territory.ownerId !== userId) {
-      throw new NotFoundException('Territory not found.');
+      throw new BadRequestException('Unknown territory.');
     }
 
     return territory;
   }
 
-  private getPlayerTerritories(userId: string): TerritoryRecord[] {
-    return [...this.territories.values()]
-      .filter((territory) => territory.ownerId === userId)
-      .sort((left, right) => left.name.localeCompare(right.name));
+  private getTerritoryForHex(h3Index: string): TerritoryRecord | undefined {
+    for (const territory of this.territories.values()) {
+      if (territory.hexIndexes.has(h3Index)) {
+        return territory;
+      }
+    }
+
+    return undefined;
   }
 
-  private getTerritoryForHex(h3Index: string): TerritoryRecord | null {
-    const territoryId = this.hexes.get(h3Index)?.territoryId;
-    return territoryId ? this.territories.get(territoryId) ?? null : null;
+  private getHomeTerritory(userId: string): TerritoryRecord | undefined {
+    return this.getPlayerTerritories(userId).find((territory) => territory.type === 'HOME');
+  }
+
+  private getOutpostTerritories(userId: string): TerritoryRecord[] {
+    return this.getPlayerTerritories(userId).filter((territory) => territory.type === 'OUTPOST');
+  }
+
+  private getPlayerTerritories(userId: string): TerritoryRecord[] {
+    return Array.from(this.territories.values()).filter(
+      (territory) => territory.ownerId === userId,
+    );
+  }
+
+  private getOwnedHexes(userId: string): HexRecord[] {
+    return Array.from(this.hexes.values()).filter((hex) => hex.ownerId === userId);
   }
 
   private getUserOrThrow(userId: string): UserState {
@@ -1588,23 +1690,10 @@ export class GameService implements OnModuleInit {
     }
 
     if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
-      throw new BadRequestException('Expected a positive integer value.');
+      throw new BadRequestException('Expected a positive integer.');
     }
 
     return value;
-  }
-
-  private optionalTerritoryName(value: unknown): string | null {
-    const name = this.optionalString(value);
-    if (!name) {
-      return null;
-    }
-
-    if (name.length > 48) {
-      throw new BadRequestException('Territory name must be 48 characters or shorter.');
-    }
-
-    return name;
   }
 
   private parseTimestamp(value: string, fieldName: string): number {
@@ -1629,7 +1718,8 @@ export class GameService implements OnModuleInit {
     for (let i = 0; i < bluetoothId.length; i++) {
       hash = ((hash << 5) - hash + bluetoothId.charCodeAt(i)) | 0;
     }
-    return Math.abs(hash) % 2 === 0 ? 'WARRIOR' : 'SUPPORT';
+    // 1 in 6 (~16.7%) is SUPPORT, 5 in 6 (~83.3%) is WARRIOR
+    return Math.abs(hash) % 6 === 0 ? 'SUPPORT' : 'WARRIOR';
   }
 
   private requireEnum<T extends string>(
@@ -1685,20 +1775,56 @@ export class GameService implements OnModuleInit {
   }
 
   private requireString(value: unknown, fieldName: string): string {
-    if (typeof value !== 'string' || value.trim().length === 0) {
-      throw new BadRequestException(`${fieldName} must be a non-empty string.`);
+    if (typeof value !== 'string') {
+      throw new BadRequestException(`${fieldName} must be a string.`);
     }
 
-    return value.trim();
+    const trimmed = value.trim();
+    if (trimmed.length === 0) {
+      throw new BadRequestException(`${fieldName} cannot be empty.`);
+    }
+
+    return trimmed;
   }
 
-  private requireTerritoryName(value: unknown): string {
-    const name = this.requireString(value, 'name');
-    if (name.length > 48) {
-      throw new BadRequestException('Territory name must be 48 characters or shorter.');
+  private touchHex(h3Index: string): void {
+    const hex = this.hexes.get(h3Index);
+    if (hex) {
+      hex.changedAt = this.nowIso();
     }
+  }
 
-    return name;
+  private touchHexes(h3Indexes: Array<string | null | undefined>): void {
+    for (const h3Index of h3Indexes) {
+      if (h3Index) {
+        this.touchHex(h3Index);
+      }
+    }
+  }
+
+  // --- Helpers for Soldier Composition (Buckets) ---
+
+  private sumCompositionCount(composition: SoldierBucket[]): number {
+    return composition.reduce((sum, bucket) => sum + bucket.count, 0);
+  }
+
+  private sumCompositionBs(composition: SoldierBucket[]): number {
+    // 1:1 unit power
+    return this.sumCompositionCount(composition);
+  }
+
+  private getOrCreateReserveBucket(userId: string, type: SoldierType): SoldierBucket {
+    let reserves = this.playerArmies.get(userId);
+    if (!reserves) {
+      reserves = [];
+      this.playerArmies.set(userId, reserves);
+    }
+    let bucket = reserves.find((b) => b.type === type);
+    if (!bucket) {
+      bucket = { type, count: 0 };
+      reserves.push(bucket);
+    }
+    return bucket;
   }
 
   private requireCompositionArray(
@@ -1707,44 +1833,25 @@ export class GameService implements OnModuleInit {
     options?: { minItems?: number },
   ): SoldierBucket[] {
     if (!Array.isArray(value)) {
-      throw new BadRequestException(`${fieldName} must be an array of composition buckets.`);
+      throw new BadRequestException(`${fieldName} must be an array of buckets.`);
     }
-
-    const compositionByType = new Map<SoldierType, SoldierBucket>();
-    for (const item of value) {
-      if (!item || typeof item !== 'object') {
-        throw new BadRequestException(`${fieldName} contains invalid bucket.`);
-      }
-
-      const bucket = item as Record<string, unknown>;
-      const type = this.requireEnum<SoldierType>(
-        bucket.type,
-        ['WARRIOR', 'SUPPORT'],
-        `${fieldName}[].type`,
-      );
-      const count = this.requirePositiveInteger(bucket.count, `${fieldName}[].count`);
-
-      const existing = compositionByType.get(type);
-      if (existing) {
-        const mergedCount = existing.count + count;
-        if (!Number.isSafeInteger(mergedCount)) {
-          throw new BadRequestException(`${fieldName} contains values that are too large.`);
-        }
-        existing.count = mergedCount;
-      } else {
-        compositionByType.set(type, { type, count });
-      }
-    }
-
-    const composition = [...compositionByType.values()];
-
-    if (options?.minItems && composition.length < options.minItems) {
+    if (options?.minItems && value.length < options.minItems) {
       throw new BadRequestException(
-        `${fieldName} must contain at least ${options.minItems} item(s).`,
+        `${fieldName} must contain at least ${options.minItems} bucket(s).`,
       );
     }
-
-    return composition;
+    return value.map((item, index) => {
+      if (typeof item !== 'object' || item === null) {
+        throw new BadRequestException(`${fieldName}[${index}] must be a valid bucket object.`);
+      }
+      const type = this.requireEnum<SoldierType>(
+        item.type,
+        ['WARRIOR', 'SUPPORT'],
+        `${fieldName}[${index}].type`,
+      );
+      const count = this.requirePositiveInteger(item.count, `${fieldName}[${index}].count`);
+      return { type, count };
+    });
   }
 
   private requireReserveComposition(
@@ -1753,21 +1860,7 @@ export class GameService implements OnModuleInit {
     fieldName: string,
   ): SoldierBucket[] {
     const reserves = this.playerArmies.get(userId) ?? [];
-    const result: SoldierBucket[] = [];
-
-    for (const requestBucket of requested) {
-      const matchingBucket = reserves.find((b) => b.type === requestBucket.type);
-
-      if (!matchingBucket || matchingBucket.count < requestBucket.count) {
-        throw new BadRequestException(
-          `${fieldName}: insufficient soldiers of type ${requestBucket.type}.`,
-        );
-      }
-
-      result.push({ ...requestBucket });
-    }
-
-    return result;
+    return this.validateSufficientBuckets(reserves, requested, `${fieldName} exceeds available reserves.`);
   }
 
   private requireGarrisonComposition(
@@ -1776,124 +1869,69 @@ export class GameService implements OnModuleInit {
     fieldName: string,
   ): SoldierBucket[] {
     const hex = this.hexes.get(h3Index);
-    if (!hex) {
-      throw new BadRequestException(`${fieldName}: hexagon not found.`);
-    }
-
-    const result: SoldierBucket[] = [];
-
-    for (const requestBucket of requested) {
-      const matchingBucket = hex.garrisonComposition.find((b) => b.type === requestBucket.type);
-
-      if (!matchingBucket || matchingBucket.count < requestBucket.count) {
-        throw new BadRequestException(
-          `${fieldName}: insufficient soldiers of type ${requestBucket.type} in garrison.`,
-        );
-      }
-
-      result.push({ ...requestBucket });
-    }
-
-    return result;
+    const garrison = hex?.garrisonComposition ?? [];
+    return this.validateSufficientBuckets(garrison, requested, `${fieldName} exceeds stationed garrison.`);
   }
 
-  private addToReserveComposition(userId: string, composition: SoldierBucket[]): void {
+  private validateSufficientBuckets(
+    source: SoldierBucket[],
+    requested: SoldierBucket[],
+    errorMessage: string,
+  ): SoldierBucket[] {
+    for (const req of requested) {
+      const src = source.find((b) => b.type === req.type);
+      if (!src || src.count < req.count) {
+        throw new BadRequestException(errorMessage);
+      }
+    }
+    return requested;
+  }
+
+  private removeFromReserveComposition(userId: string, toRemove: SoldierBucket[]): void {
+    const reserves = this.playerArmies.get(userId) ?? [];
+    this.deductBuckets(reserves, toRemove);
+  }
+
+  private addToReserveComposition(userId: string, toAdd: SoldierBucket[]): void {
     let reserves = this.playerArmies.get(userId);
     if (!reserves) {
       reserves = [];
       this.playerArmies.set(userId, reserves);
     }
-
-    for (const bucket of composition) {
-      const existing = reserves.find((b) => b.type === bucket.type);
-      if (existing) {
-        existing.count += bucket.count;
-      } else {
-        reserves.push({ type: bucket.type, count: bucket.count });
-      }
-    }
+    this.addBuckets(reserves, toAdd);
   }
 
-  private sumCompositionCount(composition: SoldierBucket[]): number {
-    return composition.reduce((sum, bucket) => sum + bucket.count, 0);
-  }
-
-  private sumCompositionBs(composition: SoldierBucket[]): number {
-    return composition.reduce((sum, bucket) => sum + (bucket.totalBs ?? bucket.count), 0);
-  }
-
-  private getOrCreateReserveBucket(userId: string, type: SoldierType): SoldierBucket {
-    let composition = this.playerArmies.get(userId);
-    if (!composition) {
-      composition = [];
-      this.playerArmies.set(userId, composition);
-    }
-
-    let bucket = composition.find((b) => b.type === type);
-    if (!bucket) {
-      bucket = {
-        type,
-        count: 0,
-      };
-      composition.push(bucket);
-    }
-
-    return bucket;
-  }
-
-  private removeFromReserveComposition(userId: string, composition: SoldierBucket[]): void {
-    if (composition.length === 0) return;
-
-    const reserves = this.playerArmies.get(userId);
-    if (!reserves) return;
-
-    for (const bucket of composition) {
-      const idx = reserves.findIndex((b) => b.type === bucket.type);
-      if (idx >= 0) {
-        reserves[idx].count = Math.max(0, reserves[idx].count - bucket.count);
-        if (reserves[idx].count <= 0) {
-          reserves.splice(idx, 1);
-        }
-      }
-    }
-  }
-
-  private addToGarrisonComposition(h3Index: string, composition: SoldierBucket[]): void {
+  private removeFromGarrisonComposition(h3Index: string, toRemove: SoldierBucket[]): void {
     const hex = this.ensureHexRecord(h3Index);
-    for (const bucket of composition) {
-      const existing = hex.garrisonComposition.find((b) => b.type === bucket.type);
-      if (existing) {
-        existing.count += bucket.count;
-      } else {
-        hex.garrisonComposition.push({ type: bucket.type, count: bucket.count });
-      }
-    }
+    this.deductBuckets(hex.garrisonComposition, toRemove);
   }
 
-  private removeFromGarrisonComposition(h3Index: string, composition: SoldierBucket[]): void {
-    const hex = this.hexes.get(h3Index);
-    if (!hex) return;
+  private addToGarrisonComposition(h3Index: string, toAdd: SoldierBucket[]): void {
+    const hex = this.ensureHexRecord(h3Index);
+    this.addBuckets(hex.garrisonComposition, toAdd);
+  }
 
-    for (const bucket of composition) {
-      const idx = hex.garrisonComposition.findIndex((b) => b.type === bucket.type);
-      if (idx >= 0) {
-        hex.garrisonComposition[idx].count = Math.max(0, hex.garrisonComposition[idx].count - bucket.count);
-        if (hex.garrisonComposition[idx].count <= 0) {
-          hex.garrisonComposition.splice(idx, 1);
+  private deductBuckets(target: SoldierBucket[], toRemove: SoldierBucket[]): void {
+    for (const rem of toRemove) {
+      const bucket = target.find((b) => b.type === rem.type);
+      if (bucket) {
+        bucket.count -= rem.count;
+        if (bucket.count <= 0) {
+          const idx = target.indexOf(bucket);
+          if (idx >= 0) target.splice(idx, 1);
         }
       }
     }
   }
 
-  private touchHex(h3Index: string): void {
-    this.ensureHexRecord(h3Index).changedAt = this.nowIso();
-  }
-
-  private touchHexes(h3Indexes: Array<string | null | undefined>): void {
-    for (const h3Index of h3Indexes) {
-      if (h3Index) {
-        this.touchHex(h3Index);
+  private addBuckets(target: SoldierBucket[], toAdd: SoldierBucket[]): void {
+    for (const add of toAdd) {
+      let bucket = target.find((b) => b.type === add.type);
+      if (!bucket) {
+        bucket = { type: add.type, count: 0 };
+        target.push(bucket);
       }
+      bucket.count += add.count;
     }
   }
 }
